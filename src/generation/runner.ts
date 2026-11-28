@@ -1,4 +1,6 @@
 import type { SavedJob, ResultImage } from "../api/jobs";
+import { RunpodHttpError, TERMINAL } from "../api/runpod";
+import { nextSeed } from "../api/contract";
 import type { GenerationPlan, PlannedRequest } from "./plan";
 export type RunState =
   | "ready"
@@ -16,6 +18,7 @@ export interface CellResult {
     | "failed"
     | "omitted"
     | "unknown"
+    | "unavailable"
     | "cancelled";
   job?: SavedJob;
   result?: ResultImage;
@@ -38,6 +41,7 @@ export class SeriesRunner {
     private execute: (request: PlannedRequest) => Promise<SavedJob>,
     private changed: () => void,
     private cancelJob?: (job: SavedJob) => Promise<unknown>,
+    private beforeRequest?: () => Promise<void>,
   ) {
     for (const c of plan.cells) this.cells.set(c.id, { status: "pending" });
   }
@@ -73,21 +77,25 @@ export class SeriesRunner {
         "FAILED",
         "CANCELLED",
         "TIMED_OUT",
-        "WORKER_ERROR",
+        "WORKER_ERROR", "EXPIRED",
       ].includes(job.status)
     )
       return;
     if (this.terminalFailure) return;
-    let matched = false;
-    for (const cell of this.plan.cells) {
-      const saved = this.cells.get(cell.id)!;
-      if (saved.job?.id !== job.id) continue;
-      matched = true;
-      const result = job.results?.find((r) => r.seed === cell.input.seed);
+    const matching = this.plan.cells.filter(cell => this.cells.get(cell.id)?.job?.id === job.id);
+    if (!matching.length) return;
+    const expected = new Set(Array.from({ length: job.input.num_images }, (_, i) => nextSeed(job.input.seed, i)));
+    const returned = job.results?.map(image => image.seed) ?? [];
+    const invalidSeeds = job.status === "COMPLETED" &&
+      (new Set(returned).size !== returned.length || returned.some(seed => !expected.has(seed)));
+    for (const cell of matching) {
+      const matches = job.results?.filter((r) => r.seed === cell.input.seed) ?? [];
+      const result = matches.length === 1 ? matches[0] : undefined;
       this.cells.set(cell.id, {
         status:
           job.status === "COMPLETED" && result
             ? "completed"
+            : invalidSeeds ? "failed"
             : job.status === "COMPLETED"
               ? "omitted"
             : job.status === "CANCELLED"
@@ -95,15 +103,12 @@ export class SeriesRunner {
               : "failed",
         job,
         result,
-        error: job.error,
+        error: invalidSeeds ? "RunPod returned duplicate or unexpected seeds." : job.error,
       });
     }
-    if (matched) {
-      this.state =
-        this.completed === this.plan.cells.length ? "completed" : "stopped";
-      this.error = job.error || "";
-      this.changed();
-    }
+    this.state = invalidSeeds ? "failed" : this.completed === this.plan.cells.length ? "completed" : "stopped";
+    this.error = invalidSeeds ? "RunPod returned duplicate or unexpected seeds." : job.error || "";
+    this.changed();
   }
   stop() {
     if (!this.active) return;
@@ -116,20 +121,35 @@ export class SeriesRunner {
     this.cancelRequested = true;
     if (this.currentJob) this.known(this.currentJob);
   }
-  async start() {
-    if (this.state !== "ready")
+  async start(requests = this.plan.requests) {
+    if (this.active || (this.state !== "ready" && requests === this.plan.requests))
       throw new Error(
         "This run has already started. Create a new plan to generate again.",
       );
+    this.stopRequested = this.cancelRequested = this.terminalFailure = false;
+    this.currentJob = this.currentRequest = undefined;
+    this.error = this.cancelSent = "";
     this.state = "running";
-    this.started = Date.now();
+    if (!this.started) this.started = Date.now();
     this.changed();
-    for (const request of this.plan.requests) {
+    for (const request of requests) {
       if (this.stopRequested) break;
       this.currentRequest = request;
       this.currentJob = undefined;
+      const original = request.cells.map(cell => this.cells.get(cell.id)!);
       for (const c of request.cells)
         this.cells.set(c.id, { status: "running" });
+      try {
+        if (this.beforeRequest) await this.beforeRequest();
+      } catch (error) {
+        request.cells.forEach((cell, index) => this.cells.set(cell.id, original[index]));
+        this.error = error instanceof Error ? error.message : String(error);
+        this.stopRequested = true;
+      }
+      if (this.stopRequested) {
+        request.cells.forEach((cell, index) => this.cells.set(cell.id, original[index]));
+        break;
+      }
       this.changed();
       try {
         const job = await this.execute(request);
@@ -143,31 +163,38 @@ export class SeriesRunner {
               `Job ${job.status}; expected ${request.cells.length} images.`,
           );
         const returned = new Map(job.results!.map((result) => [result.seed, result]));
-        if (returned.size !== job.results!.length)
-          throw new Error("Worker returned duplicate seeds.");
-        for (const result of job.results!)
-          if (!request.cells.some((cell) => cell.input.seed === result.seed))
-            throw new Error(
-              `Worker returned unexpected seed ${result.seed}; expected ${request.cells.map((cell) => cell.input.seed).join(", ")}.`,
-            );
+        const anomalous = returned.size !== job.results!.length || job.results!.some(result =>
+          !request.cells.some(cell => cell.input.seed === result.seed));
+        const duplicates = new Set(job.results!.filter((result, index, all) =>
+          all.findIndex(other => other.seed === result.seed) !== index).map(result => result.seed));
+        if (anomalous && !request.cells.some(cell => returned.has(cell.input.seed) && !duplicates.has(cell.input.seed)))
+          throw new Error(`Worker returned unexpected seeds; expected ${request.cells.map(cell => cell.input.seed).join(", ")}.`);
         request.cells.forEach((cell) => {
-          const result = returned.get(cell.input.seed);
+          const result = duplicates.has(cell.input.seed) ? undefined : returned.get(cell.input.seed);
           this.cells.set(cell.id, { status: result ? "completed" : "omitted", job, result,
-            error: result ? undefined : "Not returned to fit the response size limit. This image was not retried." });
+            error: result ? undefined : "Image unavailable in the received result. This image was not retried." });
         });
-        if (job.results!.length < request.cells.length) {
+        if (anomalous || request.cells.some(cell => this.cells.get(cell.id)?.status !== "completed")) {
           this.stopRequested = true;
-          this.error = (job.warning || `Returned ${job.results!.length} of ${request.cells.length} images.`) + " Remaining requests were not submitted.";
+          this.terminalFailure = anomalous;
+          this.error = (anomalous ? `Worker returned duplicate or unexpected seeds; expected ${request.cells.map(cell => cell.input.seed).join(", ")}.` : job.warning || `Returned ${job.results!.length} of ${request.cells.length} images.`) + " Remaining requests were not submitted.";
+        }
+        if (job.storageError) {
+          this.stopRequested = true;
+          this.error = "The result could not be saved in browser storage. Download it or retry saving before continuing.";
         }
       } catch (e) {
         this.error = e instanceof Error ? e.message : String(e);
         const known = this.currentJob as SavedJob | undefined;
         const cancelled = this.cancelRequested && known?.status === "CANCELLED";
-        this.state = cancelled ? "stopped" : known ? "failed" : "submission-uncertain";
+        const rejected = e instanceof RunpodHttpError && e.status >= 400 && e.status < 500 &&
+          ![408, 429].includes(e.status);
+        const stillRunning = known && !TERMINAL.has(known.status) && !["WORKER_ERROR", "EXPIRED"].includes(known.status);
+        this.state = cancelled ? "stopped" : known || rejected ? "failed" : "submission-uncertain";
         if (cancelled)
           this.error = "RunPod confirmed cancellation. Remaining requests were not submitted.";
         this.terminalFailure =
-          !!known &&
+          !!known && !known.decodeFailures &&
           [
             "COMPLETED",
             "WORKER_ERROR",
@@ -175,7 +202,7 @@ export class SeriesRunner {
             "CANCELLED",
             "TIMED_OUT",
           ].includes(known.status);
-        if (!known)
+        if (!known && !rejected)
           this.error +=
             " Submission may have reached RunPod. Check the endpoint before starting another run.";
         for (const c of request.cells) {
@@ -184,11 +211,11 @@ export class SeriesRunner {
             this.cells.set(c.id, {
               ...previous,
               result: known?.results?.find((r) => r.seed === c.input.seed),
-              status: known
+              status: stillRunning ? "running" : known
                 ? known.status === "CANCELLED"
                   ? "cancelled"
                   : "failed"
-                : "unknown",
+                : rejected ? "failed" : "unknown",
               error: this.error,
             });
         }
@@ -197,8 +224,9 @@ export class SeriesRunner {
       }
       this.changed();
     }
-    this.state =
+    this.state = this.terminalFailure ? "failed" :
       this.completed === this.plan.cells.length ? "completed" : "stopped";
+    this.currentJob = this.currentRequest = undefined;
     this.changed();
   }
 }

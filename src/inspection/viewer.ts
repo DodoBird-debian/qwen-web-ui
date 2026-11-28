@@ -145,6 +145,8 @@ export function openViewer(
         seed: item.result.seed,
         jobId: item.job.runpodId,
         endpoint: item.job.endpoint,
+        model: item.job.model === "turbo" ? "Qwen-Image 2.1 Turbo" : "Qwen-Image 2.1",
+        variant: variant.value,
         raw: {
           width: item.result.width,
           height: item.result.height,

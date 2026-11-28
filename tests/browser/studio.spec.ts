@@ -437,10 +437,10 @@ test("polling pause does not cancel, explicit cancellation and resume use the or
     "Generating on RunPod",
   );
   await page.locator("#pause-job").click();
-  await expect(page.locator("#resume-job")).toBeVisible();
+  await expect(page.locator("#check-generation")).toBeVisible();
   expect(cancels).toBe(0);
   expect(submits).toBe(1);
-  await page.locator("#cancel-job").click();
+  await page.locator("#stop-generation").click();
   await expect(page.locator("#toast")).toContainText("Cancellation requested");
   await expect(page.locator("#job-status")).toContainText("CANCELLED");
   expect(submits).toBe(1);

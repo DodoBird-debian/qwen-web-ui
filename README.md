@@ -58,20 +58,20 @@ See [LXC installation, updates and rollback](deploy/lxc/README.md).
   global/per-region feathering and local compositing.
 - Outpainting in the same editor: side expansion, target ratio/anchor, protected
   original pixels, optional inward seam blending, and simultaneous inner-region edits.
-- Consecutive-seed series: 1–100 images, 1 or 4 per request, legal remainder batches,
-  stop after current, explicit cancellation, and all outputs retained for the session.
+- Consecutive-seed series with 1–100 images, up to four per request, legal remainder
+  batches, explicit stop controls, and optional recovery of the saved grid.
 - One/two-axis CFG/steps/seed comparison grids (up to 64 cells), fixed comparison
   seeds, labelled failed/pending cells, controlled single-image requests or legal grouping.
 - Fullscreen result inspection, 100%/fit/zoom/pan, synchronized before/after slider
   and side-by-side views, RGB/alpha differences, and transparency backgrounds.
-- Browser export preparation with real size/quality previews, PNG/WebP/JPEG,
-  optional trimming/resizing, bounded target-size compression, selected-image ZIPs,
-  and labelled contact sheets. Exports never replace the untouched raw output.
+- Browser export preparation with size and quality previews, PNG/WebP/JPEG,
+  trimming, resizing, target-size compression, crop sets with manifests,
+  selected-image ZIPs, and labelled contact sheets.
 - Async RunPod jobs, status/error handling, explicit remote cancellation,
   resume by known/manual job ID, session projects/history and optional browser persistence.
-- Both **raw worker output and local composite are visibly shown** for every edit,
-  with independent inspection/download/export controls. Source comparison, metadata,
-  seed reuse and sending results back to references/inpainting are available.
+- Masked edits show the **local composite** as the main preview and keep the raw worker
+  image directly inspectable. Result actions support reference reuse, editing, download,
+  and seed reuse. [Selected WebUI features](webui_potential_improvements.md)
 
 ### Workspace navigation and shortcuts
 
@@ -147,7 +147,7 @@ than four images in one request. The 1/4/10/20 shortcuts, editable total, and
 to inspect its seeds and byte count without sending it. Current-run chips show
 each request's state and jump to its results.
 
-Select **Consecutive-seed series**, choose total images and 1/4 images per request,
+Under **Run options**, select **More images**, choose the total and up to four images per request,
 and start. Twenty images starting at seed 100 use five four-image requests starting
 at 100, 104, 108, 112, 116, or twenty single-image requests from 100 through 119.
 Random mode resolves one explicit starting seed. Integer wrap matches the worker.
@@ -162,8 +162,8 @@ identical settings and consecutive seeds. The estimator shows the most demanding
 planned request, including generated reference guides and the flat safety buffer.
 
 Run plans freeze settings/references/masks at Start and submit one request at a time.
-Editing while a run executes affects the next run. Stop after current collects its
-result and prevents subsequent submissions. Cancel current and stop requests remote
+Editing while a run executes affects the next run. **Finish current request** collects its
+result and stops the queue. **Cancel current request** requests remote
 cancellation; completion can win the race. Errors stop dispatch. Transient read-only
 poll failures retry with bounded backoff; submission POSTs never retry automatically.
 The WebUI blocks further generation while an accepted job is unresolved, even
@@ -177,8 +177,10 @@ and waits for a server status response before reporting cancellation. A failed o
 lost cancellation response remains unconfirmed and can be retried explicitly.
 If completion wins the race, the result is retained. Stopping a series also leaves
 its remaining requests unsent. No per-step percentage is inferred from elapsed time.
-This is finite repetition, not a general reorderable queue. Reload/closing ends local
-dispatch; remote jobs already submitted can continue. Keep the browser open.
+With browser storage enabled, reopen the grid under **Saved series**. Check the
+accepted job by its original ID, then confirm **Continue missing images** to start
+unsent or omitted cells. Reloading or closing stops browser dispatch while remote
+jobs already submitted can continue.
 
 Image history stays visible across Generate, Image edit, Inpaint and Outpaint.
 Its recent thumbnails open saved generations without changing the job currently
@@ -340,13 +342,13 @@ independently. An optional `nginx/site-auth.conf` and htpasswd mount can protect
 the site; the default is a trusted personal/LAN deployment.
 
 By default, projects, history, results, GPU profiles and endpoint selection remain in
-this tab's memory. Enable **browser storage** to opt into IndexedDB/localStorage; its
-non-secret preference is remembered. Save projects explicitly with the existing Save
-project button. Existing saved projects/history are preserved and become available
+this tab's memory. Enable **browser storage** to opt into IndexedDB/localStorage.
+The WebUI remembers that preference and offers to restore an unfinished draft.
+Save named projects explicitly with the Save project button. Saved projects and history become available
 when persistence is enabled. Disabling persistence does not delete saved data. There
 is no new clear-state workflow or server database. A small non-secret pending-job
 marker in tab session storage survives reload for submission safety; it contains
-only endpoint/job identity and time, and is removed after resolution.
+the endpoint, job and series identifiers when available, and the submission time.
 
 `historyLimit` (default 12) bounds older empty terminal failures. Successful image
 jobs, partial raw results, and active jobs are not automatically evicted. The recent

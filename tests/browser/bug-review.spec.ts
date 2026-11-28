@@ -223,7 +223,8 @@ for (const outpaint of [false, true]) {
     });
     await page.locator("#history-open").click();
     await page.getByRole("button", { name: "View results", exact: true }).click();
-    await page.getByRole("button", { name: "Reuse seed", exact: true }).click();
+    await page.locator(".result-more > summary").click();
+    await page.getByRole("button", { name: "Reuse settings and seed", exact: true }).click();
     await expect(page.locator("#reused-inpaint")).toContainText("will apply the saved mask");
     await page.locator("#width").fill("288");
     await expect(page.locator("#reused-inpaint")).toContainText("will return a raw image");

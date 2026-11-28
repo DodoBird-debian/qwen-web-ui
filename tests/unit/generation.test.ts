@@ -1,9 +1,18 @@
 import { describe, it, expect, vi } from "vitest";
-import { planSeries, planGrid } from "../../src/generation/plan";
+import { planSeries, planGrid, loadPlan, remainingRequests, savePlan } from "../../src/generation/plan";
 import { SeriesRunner } from "../../src/generation/runner";
 import { DEFAULTS, MAX_SEED } from "../../src/api/contract";
 import type { SavedJob } from "../../src/api/jobs";
 const input = { ...DEFAULTS, prompt: "A ceramic fox", seed: "100", images: [] };
+it("recreates a saved plan and splits gaps without reissuing completed cells", () => {
+  const plan = planSeries({ ...input, images: ["AAAA"] }, 10, 4);
+  const restored = loadPlan(structuredClone(savePlan(plan)));
+  const missing = new Set(["image-1", "image-3", "image-8", "image-9"]);
+  expect(remainingRequests(restored, cell => missing.has(cell.id)).map(request => {
+    const { seed, num_images, images } = request.prepared.input;
+    return [seed, num_images, images];
+  })).toEqual([["101", 1, ["AAAA"]], ["103", 1, ["AAAA"]], ["108", 2, ["AAAA"]]]);
+});
 function completed(
   request: ReturnType<typeof planSeries>["requests"][number],
   id = "j",
@@ -257,6 +266,19 @@ it("keeps seed validation failures visible when the terminal job is shown again"
   runner.reconcile(saved!);
   expect(runner.state).toBe("failed");
   expect(runner.error).toContain("expected 100");
+});
+
+it("keeps uniquely matched siblings complete when another seed is unexpected", async () => {
+  const plan = planSeries(input, 2, 2);
+  const runner = new SeriesRunner(plan, async request => {
+    const job = completed(request);
+    job.results![1].seed = "999";
+    return job;
+  }, () => {});
+  await runner.start();
+  expect(runner.cells.get("image-0")?.status).toBe("completed");
+  expect(runner.cells.get("image-1")?.status).toBe("omitted");
+  expect(runner.completed).toBe(1);
 });
 
 it("maps partial batches by seed, retains their images and leaves later requests unsent", async () => {

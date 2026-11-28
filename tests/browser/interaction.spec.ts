@@ -102,7 +102,7 @@ test("run controls have one owner, presets reflect edits, and enabling a negativ
   await expect(page.locator("#negative-prompt")).toHaveValue("blurred");
 });
 
-test("prompt variants validate reference tags and submit one image per prompt with a shared seed", async ({ page }) => {
+test("three prompt variants keep shared instructions, references and seed, with one request each", async ({ page }) => {
   await page.goto("/");
   const png = await image(page);
   const requests: { prompt: string; seed: number; num_images: number; images: string[] }[] = [];
@@ -123,16 +123,27 @@ test("prompt variants validate reference tags and submit one image per prompt wi
   await expect(page.locator("#run-kind")).toBeHidden();
   await page.locator("#run-options > summary").click();
   await page.locator("#run-kind").selectOption("variants");
-  await page.locator("#prompt-variants").fill("Warm | Warm light on <image2>\nCool | Cool light on <image1>");
+  await page.locator("#prompt").fill("Keep the product in <image1>.");
+  await page.locator("#prompt-variants").fill("Warm | Warm light on <image2>\nCool | Cool light\nNeutral | Neutral light");
   await expect(page.locator("#validation")).toContainText("<image2> has no attached reference image");
   await expect(page.locator("#generate")).toBeDisabled();
-  await page.locator("#prompt-variants").fill("Warm | Warm light on <image1>\nCool | Cool light on <image1>");
-  await expect(page.locator("#composer-run-summary")).toContainText("2 images · 2 requests");
+  await page.locator("#prompt-variants").fill("Warm | Warm light\nCool | Cool light\nNeutral | Neutral light");
+  await expect(page.locator("#composer-run-summary")).toContainText("3 images · 3 requests");
+  await page.locator("#request-preview").click();
+  await page.locator("#content-dialog select").selectOption("2");
+  const preview = JSON.parse((await page.locator(".json-preview").textContent())!);
+  expect(preview.input.prompt).toBe("Keep the product in <image1>.\n\nNeutral light");
+  expect(preview.input.seed).toBe(100);
+  expect(requests).toHaveLength(0);
+  await page.locator("#content-dialog [data-close]").click();
   await page.locator("#generate").click();
-  await expect(page.locator("#run-progress")).toContainText("completed · 2 / 2");
+  await expect(page.locator("#run-progress")).toContainText("completed · 3 / 3");
+  await expect(page.locator(".result-card > .result-label").filter({ hasText: /^(Warm|Cool|Neutral)$/ }))
+    .toHaveText(["Warm", "Cool", "Neutral"]);
   expect(requests.map(({ prompt, seed, num_images, images }) => [prompt, seed, num_images, images.length])).toEqual([
-    ["Warm light on <image1>", 100, 1, 1],
-    ["Cool light on <image1>", 100, 1, 1],
+    ["Keep the product in <image1>.\n\nWarm light", 100, 1, 1],
+    ["Keep the product in <image1>.\n\nCool light", 100, 1, 1],
+    ["Keep the product in <image1>.\n\nNeutral light", 100, 1, 1],
   ]);
 });
 
@@ -168,6 +179,7 @@ test("Generate shortcut uses submission guards, terminal activity unsticks, and 
   await expect(page.locator("#history-toggle")).toHaveAttribute("aria-expanded", "false");
   await page.locator("#history-toggle").click();
   await expect(page.locator(".image-history-card")).toBeVisible();
+  await page.locator(".result-more > summary").click();
   await page.getByRole("button", { name: "Export raw", exact: true }).click();
   const dialog = page.locator(".export-dialog");
   await expect(dialog.getByRole("button", { name: "Download export", exact: true })).toBeEnabled();

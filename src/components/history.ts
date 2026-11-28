@@ -3,9 +3,11 @@ import { getJob, jobSummaries, remove } from "../storage/db";
 import { DEFAULTS } from "../api/contract";
 import { TERMINAL } from "../api/runpod";
 import type { SavedJob } from "../api/jobs";
+import type { PendingSubmission } from "../generation/submission-guard";
 interface HistoryContext {
   dialog: (title: string) => HTMLElement;
   endpoint: () => string;
+  pending: () => PendingSubmission | undefined;
   resume: (record: SavedJob) => Promise<void>;
   reuse: (record: SavedJob) => Promise<void>;
   view: (record: SavedJob) => void;
@@ -19,6 +21,13 @@ export function bindHistory(context: HistoryContext) {
     const attach = node("div", "resume-manual");
     attach.innerHTML =
       '<label class="field">Resume a RunPod job ID<input id="manual-job-id" placeholder="Job ID for the connected endpoint"></label>';
+    const pending = context.pending();
+    if (pending?.endpoint === endpoint && !pending.seriesId) {
+      const hint = pending.id ? `Unresolved RunPod job ${pending.id}.`
+        : "This endpoint has an unconfirmed submission. Check RunPod for its job ID.";
+      attach.prepend(node("p", "notice", hint));
+      if (pending.id) attach.querySelector<HTMLInputElement>("input")!.value = pending.id;
+    }
     attach.append(
       button("Resume polling", async () => {
         const runpodId = $<HTMLInputElement>("#manual-job-id").value.trim();

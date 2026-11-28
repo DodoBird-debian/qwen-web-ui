@@ -30,6 +30,43 @@ export interface GenerationPlan {
   rows: string[];
   columns: string[];
 }
+export type SavedPlan = Omit<GenerationPlan, "cells" | "requests"> & {
+  images: string[];
+  cells: (Omit<PlanCell, "input"> & { input: Omit<Input, "images"> })[];
+  groups: string[][];
+};
+export function savePlan({ cells, requests, ...plan }: GenerationPlan): SavedPlan {
+  return {
+    ...plan,
+    images: cells[0].input.images,
+    cells: cells.map(({ input: { images: _images, ...input }, ...cell }) => ({ ...cell, input })),
+    groups: requests.map(request => request.cells.map(cell => cell.id)),
+  };
+}
+export function loadPlan({ cells, groups, images, ...plan }: SavedPlan): GenerationPlan {
+  const restored = cells.map(cell => ({ ...cell, input: normalizeInput({ ...cell.input, images }) }));
+  const index = new Map(restored.map(cell => [cell.id, cell]));
+  const size = requestSizer(images);
+  return { ...plan, cells: restored,
+    requests: groups.map((group, position) => requestFor(group.map(id => index.get(id)!), position, size)) };
+}
+/** Preserve original request boundaries and split around any ineligible cell. */
+export function remainingRequests(plan: GenerationPlan, eligible: (cell: PlanCell) => boolean): PlannedRequest[] {
+  const size = requestSizer(plan.cells[0].input.images);
+  const requests: PlannedRequest[] = [];
+  for (const original of plan.requests) {
+    let group: PlanCell[] = [];
+    for (const cell of original.cells) {
+      if (eligible(cell)) group.push(cell);
+      else if (group.length) {
+        requests.push(requestFor(group, requests.length, size));
+        group = [];
+      }
+    }
+    if (group.length) requests.push(requestFor(group, requests.length, size));
+  }
+  return requests;
+}
 export function explicitSeed(seed: string, random = randomSeed): string {
   if (seed === "-1") return random();
   if (!/^\d+$/.test(seed) || BigInt(seed) > MAX_SEED)

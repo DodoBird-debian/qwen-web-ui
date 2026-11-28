@@ -32,9 +32,10 @@ export interface Project {
   feather: string;
   instruction: string;
 }
+export type WorkspaceProject = Omit<Project, "id" | "created" | "title">;
 export function bindProjects(context: {
   dialog: (title: string) => HTMLElement;
-  capture: () => Promise<Omit<Project, "id" | "created" | "title">>;
+  capture: () => Promise<WorkspaceProject>;
   restore: (project: Project) => Promise<void>;
 }) {
   let selected: string | undefined;
@@ -114,4 +115,5 @@ export function bindProjects(context: {
       );
     }
   });
+  return () => { selected = undefined; };
 }

@@ -49,7 +49,7 @@ test("image history survives menu changes, newer runs, retention limits and opt-
   await page.locator("#history-current").click();
   await expect(page.locator(".result-seed")).toHaveText("Seed 43");
   await page.locator("#persist-browser").check();
-  await expect(page.locator("#image-history-note")).toContainText("Saved in this browser");
+  await expect(page.locator("#image-history-note")).toContainText("Browser storage enabled");
   await page.reload();
   await expect(page.locator(".image-history-card")).toHaveCount(2);
   await page.locator('[data-history-job="saved-1"]').click();

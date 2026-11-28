@@ -8,6 +8,19 @@ const profiles = new Map<string, unknown>();
 export function persistenceEnabled() {
   return persistent;
 }
+export function readCheckpoint<T>(key: string) {
+  return persistent ? disk.readCheckpoint<T>(key) : Promise.resolve(undefined);
+}
+export function listCheckpoints<T>(prefix: string) {
+  return persistent ? disk.listCheckpoints<T>(prefix) : Promise.resolve([]);
+}
+export function addCheckpoints(entries: [string, disk.Checkpoint<unknown>][]) {
+  if (!persistent) throw new Error("Browser storage is disabled.");
+  return disk.addCheckpoints(entries);
+}
+export function replaceCheckpoint<T>(key: string, previous: string | undefined, next: disk.Checkpoint<T> | undefined) {
+  return persistent ? disk.replaceCheckpoint(key, previous, next) : Promise.resolve(false);
+}
 export async function setPersistence(enabled: boolean) {
   if (!enabled) {
     persistent = false;
@@ -23,8 +36,12 @@ export async function setPersistence(enabled: boolean) {
   }
 }
 export async function put(store: StoreName, value: any) {
-  if (store === "jobs" && !value.results?.length &&
+  if (store === "jobs" && !value.results?.length && !value.pendingResults?.length &&
       session.get<{ results?: unknown[] }>(store, value.id)?.results?.length) return;
+  if (store === "jobs") {
+    const cached = session.get<SavedJob>(store, value.id);
+    if (cached) value = disk.mergeJobImages(cached, value);
+  }
   try {
     if (persistent && !(await disk.put(store, value))) {
       await session.remove(store, value.id);
@@ -39,13 +56,19 @@ export async function put(store: StoreName, value: any) {
 export async function getJob(id: string): Promise<SavedJob | undefined> {
   const cached = session.get<SavedJob>("jobs", id);
   const saved = persistent ? await disk.get<SavedJob>("jobs", id) : undefined;
+  if (cached && saved && (cached.results?.length || cached.pendingResults?.length ||
+      saved.results?.length || saved.pendingResults?.length))
+    return disk.mergeJobImages(saved, cached);
   if (saved?.results?.length && !cached?.results?.length) return saved;
   if (!cached?.results?.length && !cached?.input.prompt && saved?.input.prompt) return saved;
   return cached ?? saved;
 }
 export async function jobFrames(id: string) {
   const cached = session.pick("jobs", id, (job: SavedJob) => job.results);
-  return cached?.length ? cached : persistent ? disk.jobFrames(id) : [];
+  const saved = persistent ? await disk.jobFrames(id) : [];
+  if (!cached?.length) return saved;
+  const seeds = new Set(saved.map(frame => frame.seed));
+  return [...saved, ...cached.filter(frame => !seeds.has(frame.seed))];
 }
 export async function jobSummaries(): Promise<JobSummary[]> {
   const rows = new Map<string, JobSummary>();
@@ -77,7 +100,7 @@ export async function trimHistory(limit: number) {
   if (persistent)
     for (const item of await disk.summaries("jobs")) summary.set(item.id, item);
   for (const item of await session.summaries("jobs"))
-    summary.set(item.id, item);
+    if (!summary.has(item.id)) summary.set(item.id, item);
   const records = [...summary.values()].sort((a, b) => b.created - a.created);
   // Successful image jobs and worker errors (which may contain raw results)
   // stay until explicit deletion. Only empty terminal failures are bounded.
@@ -93,7 +116,8 @@ export async function trimHistory(limit: number) {
   );
   for (const record of completed.slice(limit))
     if (!["COMPLETED", "WORKER_ERROR"].includes(record.status || ""))
-      await remove("jobs", record.id);
+      if (!persistent || await disk.removeEmptyFailure(record.id))
+        await session.remove("jobs", record.id);
 }
 export function saveProfile(endpoint: string, profile: unknown) {
   profiles.set(endpoint, profile);

@@ -57,7 +57,7 @@ export async function prepareInpaint(
 ): Promise<PreparedInpaint> {
   const alpha = alphaOf(mask),
     bounds = maskBounds(alpha, mask.width, mask.height);
-  if (!bounds) throw new Error("Paint an editable area before generating.");
+  if (!bounds) throw new Error("Paint one area or choose Whole image.");
   const transform = transformFor(
     source.width,
     source.height,

@@ -71,8 +71,9 @@ export class RunpodClient {
           response.status,
           `RunPod HTTP ${response.status}${response.status === 401 ? ": check your API key." : response.status === 404 ? ": endpoint or job not found; results may have expired." : response.status === 429 ? ": rate limited; wait and resume polling." : "."}`,
         );
+      const bodyText = await response.text();
       try {
-        return parseJson(await response.text());
+        return parseJson(bodyText);
       } catch {
         if (timeout.signal.aborted) throw timeout.signal.reason;
         throw new Error("RunPod returned an invalid JSON response.");

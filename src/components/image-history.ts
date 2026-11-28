@@ -54,7 +54,7 @@ export class ImageHistory {
   }
   note() {
     $("#image-history-note").textContent = persistenceEnabled()
-      ? "Saved in this browser. Images stay until you delete them."
+      ? "Browser storage enabled. Check any storage warnings and download images you want to keep."
       : "Images stay when switching tools. Enable browser storage to keep them after reload.";
   }
   private render() {

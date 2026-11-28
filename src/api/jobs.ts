@@ -5,6 +5,7 @@ import type { Input } from "./contract";
 import { RunpodClient, poll, workerOutput } from "./runpod";
 import { exactInteger } from "./json";
 import { type InpaintSnapshot } from "../editor/inpaint";
+import type { ModelVariant } from "./endpoints";
 
 export interface ResultImage {
   id?: string;
@@ -14,11 +15,13 @@ export interface ResultImage {
   width: number;
   height: number;
   mime: string;
+  recoveryHash?: string;
 }
 export interface SavedJob {
   id: string;
   runpodId: string;
   endpoint: string;
+  model?: ModelVariant;
   created: number;
   status: string;
   input: Input;
@@ -31,6 +34,9 @@ export interface SavedJob {
   executionTime?: number;
   cancelRequested?: boolean;
   cancelError?: string;
+  storageError?: boolean;
+  decodeFailures?: boolean;
+  pendingResults?: ResultImage[];
 }
 interface WorkerImage {
   width: number;
@@ -56,14 +62,33 @@ async function readResultImage(image: WorkerImage | null, id: string): Promise<R
   if (header.width !== image.width || header.height !== image.height || header.mime !== image.mime_type)
     throw new Error("Result image header does not match its metadata.");
   const blob = new Blob([bytes], { type: image.mime_type });
-  const decoded = await createImageBitmap(blob);
+  const entry: ResultImage = { id, blob, seed, width: image.width, height: image.height, mime: image.mime_type };
   try {
-    if (decoded.width !== image.width || decoded.height !== image.height)
+    await validateResultImage(entry);
+  } catch (error) {
+    if (globalThis.crypto?.subtle) {
+      const hash = await crypto.subtle.digest("SHA-256", bytes).catch(() => undefined);
+      if (hash) entry.recoveryHash = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+    }
+    throw new ResultDecodeError(entry, error);
+  }
+  return entry;
+}
+
+class ResultDecodeError extends Error {
+  constructor(readonly image: ResultImage, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+}
+
+async function validateResultImage(entry: ResultImage) {
+  const decoded = await createImageBitmap(entry.blob);
+  try {
+    if (decoded.width !== entry.width || decoded.height !== entry.height)
       throw new Error("Result image dimensions do not match its metadata.");
   } finally {
     decoded.close();
   }
-  return { id, blob, seed, width: image.width, height: image.height, mime: image.mime_type };
 }
 
 export interface JobHooks {
@@ -94,11 +119,15 @@ export class JobManager {
   }
   private async persist(record: SavedJob) {
     try {
+      record.storageError = false;
       await this.repository?.save(record, this.limit);
+      return true;
     } catch {
+      record.storageError = true;
       this.hooks.storageError(
         "Browser history could not be saved (storage full or unavailable). Download your result.",
       );
+      return false;
     }
   }
   async submit(
@@ -106,21 +135,25 @@ export class JobManager {
     endpoint: string,
     prepared: { body: string; input: Input },
     inpaint?: InpaintSnapshot,
+    model?: ModelVariant,
+    seriesId?: string,
   ): Promise<SavedJob> {
-    this.guard.begin(endpoint);
+    await this.guard.beginSubmission(endpoint, seriesId);
     this.current = undefined;
     let response;
     try {
       response = await client.submit(prepared.body);
     } catch (error) {
-      this.guard.rejected(error);
+      await this.guard.rejectSubmission(error);
       throw error;
     }
-    this.guard.accepted(endpoint, response.id);
+    try { await this.guard.acceptSubmission(endpoint, response.id); }
+    catch { this.hooks.storageError("Could not save the accepted job ID. Keep this tab open and collect the result."); }
     const record: SavedJob = {
       id: `${endpoint}:${response.id}`,
       runpodId: response.id,
       endpoint,
+      model,
       status: response.status || "IN_QUEUE",
       created: Date.now(),
       input: prepared.input,
@@ -135,18 +168,50 @@ export class JobManager {
   }
   async follow(client: RunpodClient, record: SavedJob): Promise<void> {
     if (this.polling) throw new Error("A job is already being followed.");
-    if (record.status === "COMPLETED" && record.results?.length) {
+    const pending = this.guard.pending;
+    if (pending && (pending.endpoint !== record.endpoint || (pending.id && pending.id !== record.runpodId)))
+      throw new Error("Resume the unresolved RunPod job first.");
+    if (record.status === "COMPLETED" && !record.decodeFailures && record.results?.length && record.results.length >= record.input.num_images) {
       this.current = record;
       this.hooks.update(record);
       return;
     }
-    this.guard.accepted(record.endpoint, record.runpodId);
+    try { await this.guard.acceptSubmission(record.endpoint, record.runpodId); }
+    catch { this.hooks.storageError("Could not save the accepted job ID. Keep this tab open and collect the result."); }
     const abort = new AbortController();
     this.abort = abort;
     this.current = record;
     this.polling = true;
     this.hooks.update(record);
     try {
+      if (record.pendingResults?.length) {
+        const remaining: ResultImage[] = [];
+        const results = record.results ?? [];
+        for (const image of record.pendingResults) {
+          try {
+            await validateResultImage(image);
+            if (record.inpaint && this.process) {
+              try { image.composite = await this.process(record.inpaint, image.blob); }
+              catch { record.error = "Local composite failed. Raw output is available."; }
+            }
+            if (!results.some(result => result.seed === image.seed)) results.push(image);
+          } catch {
+            remaining.push(image);
+          }
+        }
+        record.results = results;
+        record.pendingResults = remaining;
+        record.decodeFailures = remaining.length > 0;
+        if (!remaining.length && results.length >= record.input.num_images) {
+          record.status = "COMPLETED";
+          record.error = undefined;
+          record.warning = undefined;
+          if (await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
+          this.hooks.update(record);
+          return;
+        }
+        await this.persist(record);
+      }
       const result = await poll(
         client,
         record.runpodId,
@@ -161,7 +226,8 @@ export class JobManager {
       if (result.status === "COMPLETED") {
         try {
           const output = workerOutput(result);
-          record.results = [];
+          const previousResults = record.results || [];
+          record.results = [...previousResults];
           if (
             output.images.length > record.input.num_images &&
             record.input.prompt
@@ -171,6 +237,7 @@ export class JobManager {
             throw new Error("Worker returned too many images.");
           const warnings: string[] = [];
           const invalid: string[] = [];
+          const pendingResults = new Map((record.pendingResults || []).map(image => [image.seed, image]));
           if (Array.isArray(output.delivery?.warnings))
             warnings.push(...output.delivery.warnings.filter((text: unknown) => typeof text === "string").slice(0, 8));
           for (const [index, image] of output.images.entries()) {
@@ -178,11 +245,15 @@ export class JobManager {
             try {
               entry = await readResultImage(image, `${record.id}:${index}`);
             } catch (error) {
+              if (error instanceof ResultDecodeError) pendingResults.set(error.image.seed, error.image);
               invalid.push(`Image ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
               continue;
             }
+            pendingResults.delete(entry.seed);
             // Preserve raw results even if local compositing fails.
-            record.results.push(entry);
+            const prior = previousResults.findIndex(result => result.seed === entry.seed);
+            if (prior >= 0) record.results[prior] = entry;
+            else record.results.push(entry);
             if (record.inpaint && this.process) {
               try {
                 entry.composite = await this.process(record.inpaint, entry.blob);
@@ -191,6 +262,8 @@ export class JobManager {
               }
             }
           }
+          record.pendingResults = [...pendingResults.values()];
+          record.decodeFailures = invalid.length > 0 || record.pendingResults.length > 0;
           if (!record.results.length) throw new Error(invalid.join(" "));
           if (invalid.length) warnings.unshift(...invalid);
           const count = `Returned ${record.results.length} of ${record.input.num_images}`;
@@ -210,16 +283,14 @@ export class JobManager {
           typeof result.error === "string"
             ? result.error
             : `Job ${result.status.toLowerCase()}.`;
-      this.guard.completed(record.endpoint, record.runpodId);
-      await this.persist(record);
+      if (await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
       this.hooks.update(record);
     } catch (error) {
       if (error instanceof RunpodHttpError && error.status === 404) {
         record.status = "EXPIRED";
         record.error =
           "RunPod no longer has this job. Its results may have expired.";
-        this.guard.completed(record.endpoint, record.runpodId);
-        await this.persist(record);
+        if (await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
       }
       throw error;
     } finally {

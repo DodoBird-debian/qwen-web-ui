@@ -7,6 +7,7 @@ export class SettingsPanel {
   private change: () => void;
   private importedCfg?: number;
   private turbo = false;
+  private readonly cache = $<HTMLInputElement>("#kv-cache");
   private baseSteps = String(DEFAULTS.num_inference_steps);
   constructor(root: HTMLElement, change: () => void, private runs: RunControls) {
     this.root = root;
@@ -28,7 +29,6 @@ export class SettingsPanel {
     <details class="advanced" open><summary>Model controls <span>⌄</span></summary>
       <label class="field cfg-control"><span>True CFG scale <output id="cfg-output">1.0</output></span><input id="cfg" type="range" min="1" max="4" step="0.1" value="1"><small>1–4 · above 1 adds a second transformer pass</small><small id="cfg-import-note" hidden></small></label>
       <label class="field">Reference processing<select id="ref-resolution"><option value="512">512 · lower memory</option><option value="1024" selected>1024 · default</option><option value="2048">2048 · more detail</option></select><small>Independent of output dimensions</small></label>
-      <label class="switch-field"><span>Reference KV cache<small>Faster inference, more VRAM</small></span><input id="kv-cache" type="checkbox" role="switch" checked></label>
     </details>`;
     root.addEventListener("input", (event) => {
       if ((event.target as HTMLElement).id === "cfg")
@@ -52,6 +52,7 @@ export class SettingsPanel {
       this.set("seed", "-1");
       this.change();
     });
+    this.cache.addEventListener("input", this.change);
     this.sync();
   }
   private value(id: string): string {
@@ -75,7 +76,7 @@ export class SettingsPanel {
       transparent: this.checked("transparent"),
       true_cfg_scale: this.cfgValue(),
       output_resolution: Number(this.value("ref-resolution")),
-      use_kv_cache: this.checked("kv-cache"),
+      use_kv_cache: this.cache.checked,
     };
   }
   write(input: Input) {
@@ -97,7 +98,7 @@ export class SettingsPanel {
         ? undefined
         : input.true_cfg_scale;
     $<HTMLInputElement>("#transparent", this.root).checked = input.transparent;
-    $<HTMLInputElement>("#kv-cache", this.root).checked = input.use_kv_cache;
+    this.cache.checked = input.use_kv_cache;
     this.set("aspect", "custom");
     this.sync();
   }

@@ -64,18 +64,80 @@ The pinned Base and Turbo checkpoints each contain about **30.21 GiB of paramete
 6. **Capture only the final pre-normalization encoder output.** The encoder retains all hidden states for a consumer that reads only the last one. Capture that output directly and compare embeddings for text and image prompts before deploying. [Pinned encoder path](https://github.com/huggingface/diffusers/blob/da1d3829cf08d4f329b526d89e17cc035c049d8d/src/diffusers/pipelines/qwenimage21/pipeline_qwenimage21.py#L293-L319)
 7. **Move final CPU output fitting outside the inference lock.** Compression and resizing can repeat inside the same lock that protects the GPU pipeline. Keep any per-pass delivery check needed to stop wasteful sequential generation, and release the lock for final CPU-only fitting. [Service lifecycle](https://github.com/DodoBird-debian/qwen-image-2.1-worker/blob/main/qwen_worker/service.py) · [Transport fitting](https://github.com/DodoBird-debian/qwen-image-2.1-worker/blob/main/qwen_worker/transport.py)
 
-## First benchmark on a 24 GiB GPU
+## One-hour Turbo GPU test plan
 
-Start with one 1024² text-to-image output, one 2048² transparent output, and a three-reference edit. Repeat the edit with four outputs to exercise batching. Hold the GPU, checkpoint revision, prompts, seeds, reference order, offload mode, and output dimensions fixed within each comparison. Vary one setting at a time.
+**Hard caps are 60 minutes total and $2 total.** Start the clock when provisioning the first GPU. It covers startup, GPU switches, live browser checks, result capture, and verified shutdown. Complete local preparation first. Run Turbo BF16 at its native eight steps with the existing model cache and one worker at a time. The review compares the WebUI estimate with actual CUDA measurements, measures one matched ten-output grouping pair, and checks the same reference-heavy request on 32 and 24 GB. [Qwen Turbo model card](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo)
 
-Record cold and warm latency, conditioning time, denoising and decode peaks (allocated and reserved VRAM), and out-of-memory failures. Check delivered image count, dimensions, alpha, exact lettering, and reference identity in the WebUI. The worker's four-output benchmark relaxes the response-size limit, so repeat the delivery check through the normal API. These experiments are pending on the deployment GPU. [Worker measurement protocol](https://github.com/DodoBird-debian/qwen-image-2.1-worker/blob/deedfcec1b6e5056127837d4fac9a6a51b249619/docs/VRAM_MEASUREMENT.md)
+### 1. GPU selection and budget
+
+| Order | Preferred Runpod GPU type ID | Same-tier fallback ID | Worker window | Published Serverless rate | Compute at limit |
+| --- | --- | --- | ---: | ---: | ---: |
+| 1 | `NVIDIA L40S` (48 GB) | `NVIDIA RTX 6000 Ada Generation` | 20 min | $1.89/hr | $0.630 |
+| 2 | `NVIDIA GeForce RTX 5090` (32 GB) | `NVIDIA RTX PRO 4500 Blackwell` | 12 min | $1.89/hr | $0.378 |
+| 3 | `NVIDIA GeForce RTX 4090` (24 GB) | `NVIDIA GeForce RTX 3090` | 12 min | $1.34/hr | $0.268 |
+
+The 44-minute worker allowance is **$1.28 estimated compute** at those rates, leaving **16 minutes** for transitions and final shutdown and about **$0.72** for fees and billing variance. Use the existing cache. Include all incremental charges in the $2 cap. Confirm console rates and stock before starting. If using REST v2, read the type from the Serverless catalog, use its returned pool, and exclude the other types in that pool. Verify the observed GPU SKU and UUID from startup logs. Label fallback results under their actual SKU and rate. [Runpod GPU IDs and pools](https://docs.runpod.io/references/gpu-types) · [Runpod Serverless selection schema](https://raw.githubusercontent.com/runpod/docs/main/api-reference-v2/openapi.json) · [Runpod rates](https://www.runpod.io/pricing#serverless)
+
+Reserve the last two minutes of each worker window for saving results and stopping the worker. Before starting a GPU, add the remaining worker windows at their actual rates, known charges, and shutdown reserve to projected spend. Shorten a window or skip its tranche if the projection crosses $2 or the one-hour deadline. Before each additional job, check that the expected remaining execution plus shutdown fits both caps. Set a timer for each worker and one for the campaign. Confirm zero active workers before enabling the next GPU. Account for billable startup and idle time in addition to job execution. [Serverless billing](https://docs.runpod.io/serverless/pricing)
+
+### 2. Speed research and scheduling estimates
+
+| Published observation | Application to this run |
+| --- | --- |
+| RTX 4090, Turbo BF16 with Diffusers model CPU offload, 1024² averaged **39.5 s/image** over five images after warmup. | Closest public anchor for the 24 GB setup. [Diffusers offload measurements](https://huggingface.co/m9ter1a/Qwen-Image-2.1-Turbo-GGUF/blob/main/README.md#speed) |
+| RTX 4090, Turbo INT8 in ComfyUI, one warm 1024² product shot took **3.0 s**. The first 1024×1536 shot took **45.4 s** including load. | Runtime, precision, and warm state affect the result substantially even on the same GPU. [RTX 4090 Turbo test](https://promptowy.com/qwen-image-2-1-turbo/) |
+| RTX 5090, Turbo INT8 in ComfyUI, one run each at **2.0 s for 1024²** and **8.9 s for 2048²**. | A fast-path observation under a different runtime and precision. [RTX 5090 Turbo test](https://loopforge.cc/projects/qwen-image-2-1-turbo/#speed) |
+| RTX 5090, resident Qwen Base BF16 at 25 steps, **10.18 s at 1024²**. A separate FP4 Serverless run recorded **6.94 s execution**, **8.75 s client wall time**, and one cold request of roughly **358 s wall time**. | Useful context for the 32 GB timing range and the effect of provisioning. [Engine and Serverless measurements](https://mesmer.tools/benchmarks/qwen-image-2-1) |
+| L20, warm Turbo at 1024² and eight steps, **6.91 s/image** in the unfused vLLM-Omni test. | Related Ada measurement. The L40S with this worker's BF16 offload path still needs live timing. [vLLM-Omni measurement](https://github.com/vllm-project/vllm-omni/issues/8586) |
+
+These are planning ranges for warm **1024², one output, zero references**. The 32 and 48 GB ranges are inferred from related measurements. The scheduled ten-output run uses **512²**. Use its first actual jobs to forecast its duration. Keep provisioning, queueing, and browser polling separate. An older deployment logged roughly 50 seconds of container-image preparation before Python startup. [Worker cold-start investigation](https://github.com/DodoBird-debian/qwen-image-2.1-worker/blob/main/docs/cold-start.md)
+
+| GPU | Warm 1024² planning range | Ten single jobs, execution only | Execution cost for ten outputs |
+| --- | ---: | ---: | ---: |
+| L40S | 10–40 s/image | 1m 40s–6m 40s | $0.053–$0.210 |
+| RTX 5090 | 8–30 s/image | 1m 20s–5m | $0.042–$0.158 |
+| RTX 4090 | 15–45 s/image | 2m 30s–7m 30s | $0.056–$0.168 |
+
+For matched warm jobs, estimate `10×1` as `10 × T1` and `4+4+2` as `2 × T4 + T2`. Here `T1`, `T2`, and `T4` are observed times per request, with physical routing recorded. The unscheduled `5×2` grouping can be estimated from `5 × T2`. For example, at `T1=20 s`, `T2=32 s`, and `T4=50 s` with two seconds of additional billed time per request, the three groupings cost about **$0.116**, **$0.072**, and **$0.089** respectively at $1.89/hr. Replace those example times with the observed 512² jobs. At list rates the $1.89/hr cards need about 29% less billed time than the $1.34/hr card to break even for the same delivered workload. [Runpod rates](https://www.runpod.io/pricing#serverless)
+
+### 3. Prepare once before the rental
+
+1. **Pin software and cache.** Record the WebUI revision and built asset hash, exact worker image digest and source revision, dependency versions, and Turbo snapshot `fc13ba1986fcb905854dc8de2f52eee395f49b5b`. Verify the existing complete model cache on CPU and that it is available in the chosen region. Use `CPU_OFFLOAD=model`, `VAE_TILING=true`, and `MEMORY_GUARD=true`. Complete the existing browser, packaging, worker validation, and cancellation checks before the GPU window. [Worker measurement guide](https://github.com/DodoBird-debian/qwen-image-2.1-worker/blob/main/docs/VRAM_MEASUREMENT.md)
+2. **Stage the newer WebUI on the LXC.** Use an isolated Nginx listener at `127.0.0.1:18081` on the LXC and open it through an SSH tunnel. Reuse the proxy's run, status, and cancel routes and 10,000,000-byte limit. Scope server-side authentication to the test endpoint and keep keys out of browser exports and logs. Verify staging health, bundle hash, and Turbo's eight-step lock. Confirm the original [LAN WebUI](http://192.168.2.5/) is reachable. Before each tranche set the estimator to the GPU's actual capacity, **Model** offload, and **+3 GiB** safety. [LXC deployment](../deploy/lxc/README.md)
+3. **Prepare exact fixtures.** Generate two 1024² RGB pictures, `R01` for a teal mug with a cream `ORBIT 23` label and `R02` for a warm studio scene. Prepare numbered `R03`–`R10` for the optional ten-reference cases. Freeze image hashes, order, prompt, seed, and serialized request size. Verify that the optional ten-reference payload fits within 10,000,000 request bytes. Use the same prompts on all cards.
+4. **Set up job capture.** Prepare a manifest with IDs such as `TURBO/L40S/S10-B/01`. Record the case ID, worker ID, actual GPU and UUID, endpoint ID, Runpod job ID, request hash, and output seeds. Put the experimental labels in the manifest and send the frozen `{"input": {...}}` envelope. Save the accepted ID immediately and resume polling by ID after interruptions. Fetch and decode results as jobs finish. [Runpod queue jobs](https://docs.runpod.io/serverless/endpoints/send-requests)
+5. **Prepare stop controls.** Use one GPU and one active staging worker on the selected tranche, with one job in flight and FlashBoot off for the startup observation. Use a 120-second per-job execution timeout. Apply a four-minute readiness cutoff inside the worker window. Record slow startup and move on if the cutoff is reached. Keep the global and per-worker stop timers visible.
+
+### 4. Run the short live matrix
+
+Defaults are **Turbo eight steps, CFG 1, KV on, model offload, and WebP 85**. The smoke uses PNG. Use an explicit seed for every request. In the browser, check request preview and delivered image for the smoke. Use request logs to confirm actual job grouping.
+
+| Case ID | GPU and order | Request and acceptance check |
+| --- | --- | --- |
+| `SMOKE-512` | First job on each GPU | **512×512 PNG**, one image, zero references, seed `42`, prompt `A red cube on a white table, studio photograph.` Capture the ID, terminal status, and a decoded 512×512 image. Start the L40S smoke through the LXC WebUI. |
+| `S10-B` | L40S, after smoke | **512×512**, zero references, prompt `A studio photograph of a teal ceramic mug with a cream label reading ORBIT 23, soft side lighting.` Set total to ten, images per request to four, seed `41000`. Expect POST seed/count pairs `(41000,4)`, `(41004,4)`, and `(41008,2)`. Record physical passes and time to first and last visible image. |
+| `S10-A` | L40S, after B | The same prompt and seeds `41000–41009`, with images per request set to one. Expect ten distinct job IDs. Compare matched delivered counts, total time, and estimated cost with B. Start this series only if the observed timing leaves enough window for the series and shutdown. |
+| `E512-N4` | 5090 and 4090, after smoke | **1024×1024**, `R01` then `R02`, reference processing **512**, four requested outputs, seed `42000`. Prompt `Keep the mug and exact ORBIT 23 label from <image1>. Use the studio lighting from <image2>.` Send one request per GPU. Capture the physical route or guard rejection, delivered count, and actual memory. |
+| `R512-N1`, then `R512-N4` | L40S, optional after both series | **1024×1024**, ten ordered references, processing **512**, seed `43000`. Use the edit prompt with explicit `<image3>` through `<image10>` tags for supporting colors and textures. Submit one request for **one output**. If it finishes and the reserve still covers another job, submit one request for **four outputs**. Drop these rows first when time or money is tight. |
+
+Each required workload runs once per listed card. Record the matched ten-output comparison as complete when both series deliver all ten expected seeds. Keep partial deliveries and timed-out rows as evidence. The pressure case deliberately uses the same input on 32 and 24 GB so admission and routing can be compared separately from GPU speed.
+
+If a submit returns **409** or loses its response, save the redacted error, endpoint health, worker startup log, and any accepted ID. Check a discovered job by ID. Hold further submissions to that endpoint while acceptance is ambiguous. A memory guard rejection ends the case and leaves the worker available for the next row. A CUDA or host OOM, worker replacement, or timeout gets its own outcome. At the stop threshold, finish or cancel according to remaining time, save evidence, and verify shutdown.
+
+The full runbook's repeat batches, reference-resolution and CFG/KV sweeps, 2K transparency, synchronized phase profiles, live edit and series recovery walkthroughs, and Base comparisons belong to a later campaign. Exercise invalid inputs, cancellation, recovery, and crop ZIP with existing local fixtures as part of preflight.
+
+### 5. Capture and report results
+
+- **VRAM.** Use the production worker's per-job CUDA peak **allocated** and **reserved** logs across all passes. If a sampler is already available, also save sampled peak device use and minimum free memory with the sample interval. Keep model-load memory on its own row. Save the WebUI raw and +3 GiB projections and the worker's logged admission budgets. Compare measured allocated to the estimate for the **actual route**, and show the predicted route separately. Keep reserved and sampled device usage in their own columns. [PyTorch CUDA measurements](https://docs.pytorch.org/docs/2.8/torch_cuda_memory.html)
+- **Speed.** Record Runpod job ID, queue and execution time, worker pipeline and encoding seconds, and browser submit-to-visible time where observed. Note cold startup. For each series show time to first and last visible image, delivered seeds, and worker time per usable image. Label each timing as a single observation.
+- **Cost.** Save the actual endpoint rate and billed interval. Estimate per-job execution share as `execution seconds × hourly rate / 3600`; use provider worker usage for total spend, including startup, idle, and failed or cancelled attempts. For completed ten-output series show estimated cost per ten delivered images. At endpoint-level billing granularity, label any per-job or per-series allocation as estimated. [Runpod billing](https://docs.runpod.io/serverless/pricing)
+- **Artifacts.** Save `manifest.json`, `jobs.csv`, `series.csv`, `billing.csv`, sanitized worker logs, and representative output files. Flag predicted-fit OOMs, actual allocated peaks above the buffered prediction, or under 1 GiB sampled free where measured. Give one row per GPU with workload, admission, route, VRAM error, latency, delivered count, and spend. List skipped cases and why. Close staging after saving evidence and verify the final active-worker count is zero.
 
 ## Delivery and browser follow-ups
 
 1. **Offer exact-size downloads beyond the inline cap.** Store original outputs in private object storage keyed by job and seed. Return short-lived signed links plus inline previews, with explicit cleanup and expiry. Independently benchmark an alpha-preserving WebP fallback for transparent requests to measure how often it can avoid JPEG flattening.
-2. **Resume a series as a collection.** Persist its plan, accepted job IDs, parameter labels, and completed cells. Rebuild the comparison grid after reload and let the user explicitly select missing cells for a new request. Existing per-job history can still recover downloaded frames individually.
-3. **Stream large browser exports.** Move ZIP assembly off the UI thread and stream entries to disk where supported. Offer bounded split archives elsewhere. The current 100 MB cap still requires simultaneous allocations for selected images and the archive. [Archive assembly](../src/export/archive.ts)
-4. **Measure fidelity, throughput, and cancellation on Base and Turbo.** Extend the 24 GiB benchmark above with high-entropy transparent PNG inputs and a controlled cancellation. Compare retained count, dimensions, alpha, and p50/p95 inference and encoding time at the same seeds, dimensions, and payload cap.
+2. **Stream large browser exports.** Move ZIP assembly off the UI thread and stream entries to disk where supported. Offer bounded split archives elsewhere. The current 100 MB cap still requires simultaneous allocations for selected images and the archive. [Archive assembly](../src/export/archive.ts)
+3. **Measure fidelity, throughput, and cancellation on Base and Turbo.** In a later campaign, test high-entropy transparent PNG inputs and a controlled cancellation. Compare retained count, dimensions, alpha, and p50/p95 inference and encoding time at the same seeds, dimensions, and payload cap.
 
 ## Source observations
 

@@ -118,6 +118,45 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
   gap: 8px;
 }
+.result-pair.has-composite {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+}
+.has-composite .raw-variant .result-preview img { max-height: 128px; }
+.result-more { margin: 0 12px 12px; }
+.result-more .result-actions { padding: 10px 0; }
+.result-more summary, .run-options summary, .technical-details summary { cursor: pointer; }
+.edit-guides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+  margin: 8px 12px;
+  gap: 8px;
+}
+.guide-inspector { max-width: 100%; max-height: 70vh; object-fit: contain; }
+.recovery-actions { margin: 8px 12px; }
+.recovery-actions button { margin: 4px; }
+.export-dialog.crop-set-dialog { width: min(840px, 94vw); max-height: 90vh; }
+.crop-variants, .crop-focus, .crop-variant { min-width: 0; }
+.crop-variant, .crop-focus {
+  border: 1px solid #3b4931;
+  border-radius: 8px;
+  margin: 10px 0;
+  padding: 10px;
+}
+.crop-focus, .crop-variant-fields, .crop-previews {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.crop-previews { margin-top: 10px; align-items: center; }
+.crop-frame { width: min(100%, 220px); position: relative; overflow: hidden; }
+.crop-frame > img { display: block; width: 100%; }
+.crop-boundary {
+  position: absolute;
+  border: 2px solid #d8f69a;
+  box-shadow: 0 0 0 400px #0008;
+  pointer-events: none;
+}
+.crop-output { max-width: 100%; max-height: 180px; }
 .result-variant {
   margin: 0;
   min-width: 0;
@@ -235,11 +274,17 @@
   height: 65vh;
 }
 @media (max-width: 700px) {
+  .modes { flex-direction: column; }
+  .edit-modes {
+    border: 0;
+    padding: 0;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .edit-panels {
     grid-template-columns: 1fr;
     margin: 0 12px 12px;
   }
-  .result-pair {
+  .result-pair, .result-pair.has-composite {
     grid-template-columns: 1fr;
   }
   .inspection-tools .button {

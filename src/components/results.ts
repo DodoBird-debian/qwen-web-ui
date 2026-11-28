@@ -3,9 +3,10 @@ import { json } from "../api/json";
 import { nextSeed } from "../api/contract";
 import type { ResultImage, SavedJob } from "../api/jobs";
 import type { InspectItem } from "../inspection/viewer";
+type ImageVariant = "raw" | "composite";
 export interface ResultActions {
   reference: (image: ResultImage) => Promise<void>;
-  inpaint: (image: ResultImage) => Promise<void>;
+  inpaint: (image: ResultImage, variant: ImageVariant) => Promise<void>;
   reuse: (job: SavedJob, seed?: string) => Promise<void>;
 }
 export interface CollectionCell {
@@ -258,7 +259,7 @@ export class ResultsPanel {
         const { openViewer } = await import("../inspection/viewer");
         openViewer(this.inspect, viewerIndex, v);
       };
-      const pair = node("div", "result-pair");
+      const pair = node("div", r.composite ? "result-pair has-composite" : "result-pair");
       const preview = (blob: Blob, variant: "raw" | "composite") => {
         const figure = node("figure", `result-variant ${variant}-variant`);
         figure.append(
@@ -290,30 +291,10 @@ export class ResultsPanel {
           }
         };
         const controls = node("div", "button-row");
-        controls.append(
-          button(`Inspect ${variant}`, () => open(variant), "text-button"),
-          button(
-            variant === "raw" ? "Download raw ↓" : "Composite ↓",
-            () =>
-              download(
-                blob,
-                `qwen-${r.seed}-${variant}.${blob.type.split("/")[1]}`,
-              ),
-            "text-button",
-          ),
-          button(
-            `Export ${variant}`,
-            async () => {
-              const { openExport } = await import("../export/dialog");
-              openExport(blob, `qwen-${r.seed}-${variant}`);
-            },
-            "text-button",
-          ),
-        );
+        controls.append(button(`Inspect ${variant}`, () => open(variant), "text-button"));
         figure.append(wrap, controls);
         return figure;
       };
-      // Both are always visible; the raw image remains available even after a local failure.
       if (r.composite) pair.append(preview(r.composite, "composite"));
       pair.append(preview(r.blob, "raw"));
       card.append(pair);
@@ -325,38 +306,59 @@ export class ResultsPanel {
           `${r.width} × ${r.height} raw · ${(r.blob.size / 1_000_000).toFixed(2)} MB`,
         ),
       );
+      const primary: ImageVariant = r.composite ? "composite" : "raw";
+      const primaryBlob = r.composite || r.blob;
+      const downloadImage = (blob: Blob, variant: ImageVariant) =>
+        download(blob, `qwen-${r.seed}-${variant}.${blob.type.split("/")[1]}`);
       const row = node("div", "result-actions");
-      row.append(
-        button("Use reference", () => actions.reference(r), "text-button"),
-        button("Inpaint", () => actions.inpaint(r), "text-button"),
-        button("Reuse seed", () => actions.reuse(job, r.seed), "text-button"),
-        button(
-          "Download metadata",
-          () => {
-            const { images: _, ...input } = job.input;
-            download(
-              new Blob(
-                [
-                  json(
-                    {
-                      jobId: job.runpodId,
-                      input,
-                      seed: r.seed,
-                      label: c.label,
-                      output: job.outputMeta,
-                    },
-                    true,
-                  ),
-                ],
-                { type: "application/json" },
-              ),
-              `qwen-${r.seed}-metadata.json`,
-            );
-          },
-          "text-button",
-        ),
+      const edit = button("Edit this image", () => actions.inpaint(r, primary));
+      edit.setAttribute("aria-description", r.composite ? "Uses the local composite" : "Uses the raw worker image");
+      row.append(edit,
+        button("Use as reference", () => actions.reference(r), "text-button"),
+        button("Download image", () => downloadImage(primaryBlob, primary), "text-button"),
       );
-      card.append(row);
+      const more = node("details", "result-more");
+      more.append(node("summary", "", "More actions"));
+      const options = node("div", "result-actions");
+      const exportImage = (blob: Blob, variant: ImageVariant) => button(`Export ${variant}`, async () => {
+        const { openExport } = await import("../export/dialog");
+        openExport(blob, `qwen-${r.seed}-${variant}`);
+      }, "text-button");
+      options.append(exportImage(primaryBlob, primary),
+        button("Export crops and sizes", async () => {
+          const { openCropSet } = await import("../export/crop-set");
+          openCropSet(primaryBlob, `qwen-${r.seed}-${primary}`);
+        }, "text-button"),
+        button("Reuse settings and seed", () => actions.reuse(job, r.seed), "text-button"),
+        button("Download metadata", () => {
+          const { images: _, ...input } = job.input;
+          download(new Blob([json({
+            jobId: job.runpodId,
+            model: job.model,
+            endpoint: job.endpoint,
+            input,
+            seed: r.seed,
+            label: c.label,
+            raw: { width: r.width, height: r.height, mime: r.mime, bytes: r.blob.size },
+            composite: job.inpaint && r.composite
+              ? { width: job.inpaint.transform.sourceWidth, height: job.inpaint.transform.sourceHeight,
+                  mime: r.composite.type, bytes: r.composite.size }
+              : undefined,
+            output: job.outputMeta,
+          }, true)], { type: "application/json" }), `qwen-${r.seed}-metadata.json`);
+        }, "text-button"),
+      );
+      if (r.composite) options.append(
+        button("Edit raw worker image", () => actions.inpaint(r, "raw"), "text-button"),
+        button("Download raw image", () => downloadImage(r.blob, "raw"), "text-button"),
+        exportImage(r.blob, "raw"),
+      );
+      more.append(options);
+      if (c.id.startsWith("variant-"))
+        more.append(node("p", "result-label", job.input.prompt));
+      if (r.composite) card.append(node("p", "result-label",
+        "Edit this image uses the composite. The browser preserves source pixels outside the local mask."));
+      card.append(row, more);
       if (job.error) card.append(node("p", "notice", job.error));
       content.append(card);
     }

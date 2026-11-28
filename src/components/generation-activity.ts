@@ -12,13 +12,19 @@ export class GenerationActivity {
   private message = node("p");
   private stop: HTMLButtonElement;
   private resume: HTMLButtonElement;
+  private finish: HTMLButtonElement;
+  private pause: HTMLButtonElement;
   private started = 0;
   private timer?: ReturnType<typeof setInterval>;
 
   constructor(
     private root: HTMLElement,
-    cancel: () => void | Promise<void>,
-    resume: () => void | Promise<void>,
+    actions: {
+      cancel: () => void | Promise<void>;
+      resume: () => void | Promise<void>;
+      finish: () => void;
+      pause: () => void;
+    },
   ) {
     const summary = node("div", "generation-summary");
     const spinner = node("span", "generation-spinner");
@@ -27,25 +33,36 @@ export class GenerationActivity {
     this.heading.setAttribute("role", "status");
     this.elapsed.setAttribute("aria-live", "off");
     summary.append(spinner, this.heading, this.elapsed);
-    this.stop = button("Stop generation", cancel, "button generation-stop");
+    this.stop = button("Stop generation", actions.cancel, "button generation-stop");
     this.stop.id = "stop-generation";
-    this.resume = button("Check server status", resume);
+    this.resume = button("Check server status", actions.resume);
     this.resume.id = "check-generation";
-    const actions = node("div", "button-row");
-    actions.append(this.resume, this.stop);
-    root.append(summary, actions, this.message);
+    this.finish = button("Finish current request", actions.finish);
+    this.finish.id = "series-stop";
+    this.pause = button("Pause status checks", actions.pause, "text-button");
+    this.pause.id = "pause-job";
+    const controls = node("div", "button-row");
+    controls.append(this.resume, this.pause, this.finish, this.stop);
+    root.append(summary, controls, this.message);
   }
 
-  update(submitting: boolean, record: SavedJob | undefined, polling: boolean, pending: boolean) {
+  update(submitting: boolean, record: SavedJob | undefined, polling: boolean, pending: boolean,
+    seriesActive = false, seriesStopping = false) {
     const terminal = record && finishedJob(record);
-    const active = submitting || (!!record && !terminal) || pending;
+    const active = seriesActive || submitting || (!!record && !terminal) || pending;
     this.root.hidden = !active && !record;
     this.root.classList.toggle("active", active);
     this.root.dataset.state = submitting ? "SUBMITTING" : record?.status || "UNKNOWN";
     this.stop.hidden = !record || !!terminal || submitting;
     this.stop.disabled = !!record?.cancelRequested && !record.cancelError;
-    this.stop.textContent = record?.cancelError ? "Retry cancellation" : record?.cancelRequested ? "Stopping…" : "Stop generation";
-    this.resume.hidden = submitting || !record || !!terminal || polling;
+    this.stop.textContent = record?.cancelError ? "Retry cancellation" : record?.cancelRequested ? "Stopping…" :
+      seriesActive ? "Cancel current request" : "Stop generation";
+    this.finish.hidden = !seriesActive;
+    this.finish.disabled = seriesStopping;
+    this.resume.hidden = submitting || !record || (!!terminal && !record.storageError) || polling;
+    this.resume.textContent = record?.storageError ? "Retry saving result" : "Check server status";
+    this.pause.hidden = submitting || !record || !!terminal || !polling;
+    this.pause.disabled = !!record?.cancelRequested;
     this.started = submitting ? Date.now() : record?.created || Date.now();
     const labels: Record<string, string> = {
       IN_QUEUE: "Queued · waiting for a worker",
@@ -62,6 +79,9 @@ export class GenerationActivity {
     if (submitting) {
       heading = "Submitting generation…";
       message = "Sending one request. Waiting for its job ID.";
+    } else if (seriesActive && !record && !pending) {
+      heading = seriesStopping ? "Finishing current request" : "Preparing the next request";
+      message = "";
     } else if (!terminal && record?.cancelRequested) {
       heading = "Stopping · waiting for RunPod confirmation";
       message = record.cancelError

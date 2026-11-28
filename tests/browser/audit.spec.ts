@@ -40,14 +40,14 @@ test("pausing and reloading keep an accepted job guarded until cancellation is c
   await page.locator("#generate").click();
   await expect(page.locator("#pause-job")).toBeVisible();
   await page.locator("#pause-job").click();
-  await expect(page.locator("#resume-job")).toBeVisible();
+  await expect(page.locator("#check-generation")).toBeVisible();
   await expect(page.locator("#generate")).toBeDisabled();
   await page.reload();
   await connect(page);
   await page.locator("#prompt").fill("Another fox");
   await expect(page.locator(".submission-notice")).toContainText("unresolved");
   await expect(page.locator("#generate")).toBeDisabled();
-  await page.locator("#cancel-job").click();
+  await page.locator("#stop-generation").click();
   await expect(page.locator("#toast")).toContainText("Cancellation requested");
   await expect(page.locator("#job-status")).toContainText("CANCELLED");
   await expect(page.locator("#generate")).toBeEnabled();
@@ -400,12 +400,13 @@ test("upgrades v1 browser history and trims by metadata while retaining active j
           const db = open.result,
             request = db.transaction("jobs").objectStore("jobs").getAllKeys();
           request.onsuccess = () => {
-            resolve({ version: db.version, keys: request.result });
+            resolve({ version: db.version, keys: request.result, checkpoints: db.objectStoreNames.contains("checkpoints") });
             db.close();
           };
         };
       }),
   );
-  expect(data.version).toBe(3);
+  expect(data.version).toBe(4);
+  expect(data.checkpoints).toBe(true);
   expect(data.keys.sort()).toEqual(["active", "audit-endpoint:latest"]);
 });

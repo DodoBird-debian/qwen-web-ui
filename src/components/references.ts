@@ -5,6 +5,7 @@ export function renderGuides(
   root: HTMLElement,
   references: Reference[],
   insert: (index: number) => void,
+  inspect: (index: number) => void,
 ) {
   root.replaceChildren();
   references.forEach((reference, index) => {
@@ -14,7 +15,7 @@ export function renderGuides(
     image.alt = reference.name;
     const info = node("div", "reference-info");
     info.append(
-      node("strong", "", `<image${index + 1}>`),
+      node("strong", "", index === 0 ? "Source · image 1" : "Guide · image 2"),
       node("span", "filename", reference.name),
       node(
         "small",
@@ -25,7 +26,8 @@ export function renderGuides(
     item.append(
       image,
       info,
-      button("Insert guide tag ↗", () => insert(index), "text-button"),
+      button(index === 0 ? "Inspect source" : "Inspect guide", () => inspect(index), "text-button"),
+      button("Insert tag", () => insert(index), "text-button"),
     );
     root.append(item);
   });

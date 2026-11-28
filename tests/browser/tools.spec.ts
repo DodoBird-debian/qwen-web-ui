@@ -273,6 +273,13 @@ test("outpaint preserves source pixels, maps an extension, and inspects both out
     .locator(".inspector")
     .getByRole("button", { name: "Close", exact: true })
     .click();
+  await page.getByRole("button", { name: "Edit this image", exact: true }).click();
+  const sourceCanvas = page.locator(".canvas-stage > canvas").first();
+  await expect.poll(() => sourceCanvas.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBe(768);
+  await page.locator("#view-results").click();
+  await page.locator(".result-more > summary").click();
+  await page.getByRole("button", { name: "Edit raw worker image", exact: true }).click();
+  await expect.poll(() => sourceCanvas.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBe(512);
   expect(errors).toEqual([]);
 });
 
@@ -417,6 +424,7 @@ test("browser export measures bytes, preserves alpha, requires JPEG flattening a
   await basic(page);
   await expect(page.locator("#generate")).toBeEnabled();
   await page.locator("#generate").click();
+  await page.locator(".result-more > summary").click();
   await page.getByRole("button", { name: "Export raw", exact: true }).click();
   const dialog = page.locator(".export-dialog");
   await dialog.locator("[data-trim]").check();

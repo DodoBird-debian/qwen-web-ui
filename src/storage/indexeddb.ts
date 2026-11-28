@@ -2,6 +2,35 @@ import type { ResultImage, SavedJob } from "../api/jobs";
 import { jobSummary, type JobSummary } from "./job-summary";
 
 const jobStores = ["jobs", "job-summaries", "job-frames", "references"];
+
+/** Merge independently collected frames without losing undecoded image bytes. */
+export function mergeJobImages(previous: SavedJob, incoming: SavedJob): SavedJob {
+  const results = [...(previous.results ?? [])];
+  const knownSeeds = new Set(results.map(image => image.seed));
+  for (const image of incoming.results ?? []) {
+    if (!knownSeeds.has(image.seed)) results.push(image);
+  }
+  const validatedSeeds = new Set(results.map(image => image.seed));
+  const pendingResults: ResultImage[] = [];
+  for (const image of [...(previous.pendingResults ?? []), ...(incoming.pendingResults ?? [])]) {
+    if (validatedSeeds.has(image.seed)) continue;
+    const candidates = pendingResults.filter(existing => existing.seed === image.seed);
+    if (candidates.some(existing => existing.blob === image.blob ||
+        (image.recoveryHash && existing.recoveryHash === image.recoveryHash))) continue;
+    // The same job can be read repeatedly. Keep room for a second version of
+    // each frame without letting undecodable responses grow the cache forever.
+    if (candidates.length === 2) pendingResults[pendingResults.indexOf(candidates[1])] = image;
+    else if (pendingResults.length < 8) pendingResults.push(image);
+  }
+  const incomplete = results.length < incoming.input.num_images;
+  return {
+    ...incoming,
+    results,
+    pendingResults,
+    decodeFailures: pendingResults.length > 0 ||
+      (incomplete && !!(previous.decodeFailures || incoming.decodeFailures)),
+  };
+}
 function read<T>(op: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     op.onsuccess = () => resolve(op.result);
@@ -65,8 +94,10 @@ const DB_NAME = "qwen-image-studio";
 let connection: Promise<IDBDatabase> | undefined;
 function db(): Promise<IDBDatabase> {
   return (connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 3);
-    request.onupgradeneeded = () => {
+    const request = indexedDB.open(DB_NAME, 4);
+    request.onupgradeneeded = (event) => {
+      request.result.createObjectStore("checkpoints");
+      if (event.oldVersion >= 3) return;
       if (!request.result.objectStoreNames.contains("projects"))
         request.result.createObjectStore("projects", { keyPath: "id" });
       if (!request.result.objectStoreNames.contains("jobs"))
@@ -98,6 +129,41 @@ function db(): Promise<IDBDatabase> {
     throw error;
   }));
 }
+export interface Checkpoint<T> {
+  revision: string;
+  value: T;
+}
+export async function readCheckpoint<T>(key: string): Promise<Checkpoint<T> | undefined> {
+  const database = await db();
+  return read(database.transaction("checkpoints").objectStore("checkpoints").get(key));
+}
+export async function listCheckpoints<T>(prefix: string): Promise<Checkpoint<T>[]> {
+  const database = await db();
+  return read(database.transaction("checkpoints").objectStore("checkpoints")
+    .getAll(IDBKeyRange.bound(prefix, prefix + "\uffff")));
+}
+export async function addCheckpoints(entries: [string, Checkpoint<unknown>][]): Promise<void> {
+  const database = await db();
+  const tx = database.transaction("checkpoints", "readwrite");
+  const store = tx.objectStore("checkpoints");
+  await transactionResult(tx, async () => {
+    await Promise.all(entries.map(([key, value]) => read(store.add(value, key))));
+  });
+}
+export async function replaceCheckpoint<T>(
+  key: string, previous: string | undefined, next: Checkpoint<T> | undefined,
+): Promise<boolean> {
+  const database = await db();
+  const tx = database.transaction("checkpoints", "readwrite");
+  const store = tx.objectStore("checkpoints");
+  return transactionResult(tx, async () => {
+    const current = await read(store.get(key));
+    if (current?.revision !== previous) return false;
+    if (next) await read(store.put(next, key));
+    else await read(store.delete(key));
+    return true;
+  });
+}
 export async function put(
   store: "projects" | "jobs",
   value: any,
@@ -112,8 +178,12 @@ export async function put(
       await read(records.put(value));
     } else {
       const prior = await read(tx.objectStore("job-summaries").get(value.id)) as JobSummary | undefined;
-      if (prior?.count && !value.results?.length) return false;
+      if (prior?.count && !value.results?.length && !value.pendingResults?.length) return false;
       const old = prior && await read(records.get(value.id));
+      const frames = prior?.count
+        ? await read(tx.objectStore("job-frames").get(value.id)) as ResultImage[] | undefined
+        : undefined;
+      if (old) value = mergeJobImages({ ...old, results: frames ?? [] }, value);
       await storeJob(tx, value, old?.referenceKeys || []);
     }
     return true;
@@ -159,6 +229,24 @@ export async function remove(store: "projects" | "jobs", id: string): Promise<vo
       tx.objectStore("job-summaries").delete(id);
       await forgetReferences(tx, job?.referenceKeys || []);
     }
+  });
+}
+/** Delete an empty terminal failure only if it is still empty in this transaction. */
+export async function removeEmptyFailure(id: string): Promise<boolean> {
+  const database = await db();
+  const tx = database.transaction(jobStores, "readwrite");
+  return transactionResult(tx, async () => {
+    const records = tx.objectStore("jobs");
+    const job = await read(records.get(id));
+    const frames = await read(tx.objectStore("job-frames").get(id)) as ResultImage[] | undefined;
+    if (!job || !["FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"].includes(job.status) ||
+        frames?.length || job.pendingResults?.length)
+      return false;
+    await read(records.delete(id));
+    tx.objectStore("job-frames").delete(id);
+    tx.objectStore("job-summaries").delete(id);
+    await forgetReferences(tx, job.referenceKeys || []);
+    return true;
   });
 }
 export async function summaries(
@@ -210,7 +298,7 @@ export async function trimHistory(limit: number): Promise<void> {
   );
   for (const job of completed.slice(limit))
     if (!["COMPLETED", "WORKER_ERROR"].includes(job.status || ""))
-      await remove("jobs", job.id);
+      await removeEmptyFailure(job.id);
 }
 export function saveProfile(endpoint: string, profile: unknown): void {
   localStorage.setItem(`qwen-profile:${endpoint}`, JSON.stringify(profile));

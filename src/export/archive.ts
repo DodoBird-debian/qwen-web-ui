@@ -4,10 +4,11 @@ export interface ArchiveItem {
   blob: Blob;
   metadata?: unknown;
 }
+export const MAX_ARCHIVE_BYTES = 100_000_000;
 export async function createArchive(items: ArchiveItem[]): Promise<Blob> {
   if (!items.length || items.length > 100)
     throw new Error("Select 1–100 images to export.");
-  if (items.reduce((n, i) => n + i.blob.size, 0) > 100_000_000)
+  if (items.reduce((n, i) => n + i.blob.size, 0) > MAX_ARCHIVE_BYTES)
     throw new Error(
       "Selected files exceed the 100 MB browser ZIP limit. Export fewer images at a time.",
     );

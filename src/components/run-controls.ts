@@ -7,6 +7,10 @@ import {
 } from "../generation/plan";
 import type { Input } from "../api/contract";
 import { button, node } from "../lib/dom";
+const draftFields = [
+  "run-kind", "image-count", "series-total", "series-batch", "grid-x", "grid-y",
+  "grid-x-values", "grid-y-values", "grid-batch", "prompt-variants",
+];
 export class RunControls {
   private turbo = false;
   private baseGrid?: string[];
@@ -14,7 +18,7 @@ export class RunControls {
     private root: HTMLElement,
     change: () => void,
   ) {
-    root.innerHTML = `<section class="batch-planner" aria-label="Images and request planning"><h3>Images & requests</h3><div id="image-presets" class="image-presets" aria-label="Image count shortcuts"></div><details class="run-options" id="run-options"><summary>Run options</summary><label class="field">Run type<select id="run-kind"><option value="single">One batch · up to 4 images</option><option value="series">More images · automatic batches</option><option value="grid">Parameter comparison grid</option><option value="variants">Prompt variants</option></select></label><div id="single-controls"><label class="field">Images / request<select id="image-count"><option>1</option><option>2</option><option>3</option><option>4</option></select><small>Maximum 4 per API request</small></label><label class="switch-field"><span>Separate output jobs<small>Send one image at a time</small></span><input id="separate-jobs" type="checkbox" role="switch"></label></div><div id="series-controls" hidden><label class="field">Total images<input id="series-total" type="number" min="1" max="100" value="20"></label><label class="field">Images per request<select id="series-batch"><option value="1">1 · separate requests</option><option value="2">Up to 2</option><option value="3">Up to 3</option><option value="4" selected>Up to 4 · recommended</option></select></label></div><div id="grid-controls" hidden><label class="field">Columns<select id="grid-x"><option value="steps">Steps</option><option value="cfg">CFG</option><option value="seed">Seed</option></select></label><label class="field">Column values (comma separated)<input id="grid-x-values" value="20,40,60"></label><label class="field">Rows<select id="grid-y"><option value="none">None · one-axis strip</option><option value="cfg" selected>CFG</option><option value="steps">Steps</option><option value="seed">Seed</option></select></label><label class="field">Row values (comma separated)<input id="grid-y-values" value="1,2,3"></label><label class="field">Grouping<select id="grid-batch"><option value="1">1 · controlled comparison</option><option value="4">Up to 4 · only consecutive seeds with identical settings</option></select></label><p class="subtle">Same seed across non-seed axes. CFG 1 omits the negative prompt; CFG above 1 activates it. Fixed seeds do not guarantee identical output across batch routes.</p></div><div id="variant-controls" hidden><label class="field">Prompt variants<textarea id="prompt-variants" rows="5" placeholder="Warm light | A vase in warm light&#10;Cool light | A vase in cool light"></textarea><small>One name and instruction per line, separated by |. Each uses the same seed and references.</small></label></div></details><p id="run-summary" class="notice"></p><div id="batch-plan" class="batch-plan" aria-label="Planned requests"></div><p id="batch-details" class="subtle"></p></section>`;
+    root.innerHTML = `<section class="batch-planner" aria-label="Images and request planning"><h3>Images & requests</h3><div id="image-presets" class="image-presets" aria-label="Image count shortcuts"></div><details class="run-options" id="run-options"><summary>Run options</summary><label class="field">Run type<select id="run-kind"><option value="single">One batch · up to 4 images</option><option value="series">More images · automatic batches</option><option value="grid">Parameter comparison grid</option><option value="variants">Prompt variants</option></select></label><div id="single-controls"><label class="field">Images / request<select id="image-count"><option>1</option><option>2</option><option>3</option><option>4</option></select><small>Maximum 4 per API request</small></label><label class="switch-field"><span>Separate output jobs<small>Send one image at a time</small></span><input id="separate-jobs" type="checkbox" role="switch"></label></div><div id="series-controls" hidden><label class="field">Total images<input id="series-total" type="number" min="1" max="100" value="20"></label><label class="field">Images per request<select id="series-batch"><option value="1">1 · separate requests</option><option value="2">Up to 2</option><option value="3">Up to 3</option><option value="4" selected>Up to 4 · recommended</option></select></label></div><div id="grid-controls" hidden><label class="field">Columns<select id="grid-x"><option value="steps">Steps</option><option value="cfg">CFG</option><option value="seed">Seed</option></select></label><label class="field">Column values (comma separated)<input id="grid-x-values" value="20,40,60"></label><label class="field">Rows<select id="grid-y"><option value="none">None · one-axis strip</option><option value="cfg" selected>CFG</option><option value="steps">Steps</option><option value="seed">Seed</option></select></label><label class="field">Row values (comma separated)<input id="grid-y-values" value="1,2,3"></label><label class="field">Grouping<select id="grid-batch"><option value="1">1 · controlled comparison</option><option value="4">Up to 4 · only consecutive seeds with identical settings</option></select></label><p class="subtle">Same seed across non-seed axes. CFG 1 omits the negative prompt; CFG above 1 activates it. Fixed seeds do not guarantee identical output across batch routes.</p></div><div id="variant-controls" hidden><label class="field">Prompt variants<textarea id="prompt-variants" rows="5" placeholder="Warm light | A vase in warm light&#10;Cool light | A vase in cool light"></textarea><small>One name and instruction per line, separated by |. Each uses the shared prompt, seed and references.</small></label></div></details><p id="run-summary" class="notice"></p><div id="batch-plan" class="batch-plan" aria-label="Planned requests"></div><p id="batch-details" class="subtle"></p></section>`;
     for (const count of [1, 4, 10, 20]) {
       const preset = button(`${count}`, () => {
         root.querySelector<HTMLSelectElement>("#run-kind")!.value = count > 4 ? "series" : "single";
@@ -42,6 +46,26 @@ export class RunControls {
   normal() {
     this.root.querySelector<HTMLSelectElement>("#run-kind")!.value = "single";
     this.root.querySelector<HTMLInputElement>("#separate-jobs")!.checked = false;
+    this.sync();
+  }
+  draft() {
+    return { fields: draftFields.map(id => this.value(id)), separate: this.separateJobs() };
+  }
+  restoreDraft({ fields, separate }: ReturnType<RunControls["draft"]>) {
+    draftFields.forEach((id, index) => {
+      if (fields[index] !== undefined)
+        this.root.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(`#${id}`)!.value = fields[index];
+    });
+    if (this.turbo) {
+      if (this.value("grid-x") === "steps") {
+        this.root.querySelector<HTMLSelectElement>("#grid-x")!.value = "seed";
+        this.root.querySelector<HTMLInputElement>("#grid-x-values")!.value = "100,101,102";
+        if (this.value("grid-y") === "seed") this.root.querySelector<HTMLSelectElement>("#grid-y")!.value = "cfg";
+      }
+      if (this.value("grid-y") === "steps") this.root.querySelector<HTMLSelectElement>("#grid-y")!.value = "none";
+    }
+    this.root.querySelector<HTMLInputElement>("#separate-jobs")!.checked = separate;
+    this.root.querySelector<HTMLDetailsElement>("#run-options")!.open = this.kind !== "single" || separate;
     this.sync();
   }
   get kind() {

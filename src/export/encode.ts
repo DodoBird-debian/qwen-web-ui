@@ -8,14 +8,33 @@ export interface ExportOptions {
   trim: boolean;
   background?: string;
   targetBytes?: number;
+  focus?: { x: number; y: number };
 }
+export interface CropRectangle { x: number; y: number; width: number; height: number }
 export interface EncodedExport {
   blob: Blob;
   width: number;
   height: number;
   quality: number;
   hasAlpha: boolean;
-  trimmed: { x: number; y: number; width: number; height: number };
+  trimmed: CropRectangle;
+}
+export function focusCrop(
+  source: CropRectangle, width: number, height: number,
+  focus: NonNullable<ExportOptions["focus"]>,
+): CropRectangle {
+  validateExportSize(width, height);
+  const ratio = width / height;
+  const w = Math.min(source.width, source.height * ratio);
+  const h = Math.min(source.height, source.width / ratio);
+  const start = (position: number, size: number, crop: number) =>
+    Math.min(size - crop, Math.max(0, position * size - crop / 2));
+  return {
+    x: source.x + start(focus.x, source.width, w),
+    y: source.y + start(focus.y, source.height, h),
+    width: w,
+    height: h,
+  };
 }
 export function trimBounds(
   data: Uint8ClampedArray,
@@ -119,19 +138,24 @@ export async function encodeExport(
     original.height = bitmap.height;
     const ctx = original.getContext("2d", { willReadFrequently: true })!;
     ctx.drawImage(bitmap, 0, 0);
-    const data = ctx.getImageData(0, 0, original.width, original.height).data;
+    const fullPixels = o.trim || !o.focus
+      ? ctx.getImageData(0, 0, original.width, original.height).data : undefined;
+    const bounds = o.trim
+      ? trimBounds(fullPixels!, original.width, original.height)
+      : { x: 0, y: 0, width: original.width, height: original.height };
+    const width = o.width ?? bounds.width,
+      height = o.height ?? bounds.height;
+    validateExportSize(width, height);
+    const trim = o.focus ? focusCrop(bounds, width, height, o.focus) : bounds;
+    const pixels = !o.focus ? fullPixels! : ctx.getImageData(Math.floor(trim.x), Math.floor(trim.y),
+      Math.ceil(trim.x + trim.width) - Math.floor(trim.x),
+      Math.ceil(trim.y + trim.height) - Math.floor(trim.y)).data;
     let hasAlpha = false;
-    for (let i = 3; i < data.length; i += 4)
-      if (data[i] < 255) {
+    for (let i = 3; i < pixels.length; i += 4)
+      if (pixels[i] < 255) {
         hasAlpha = true;
         break;
       }
-    const trim = o.trim
-      ? trimBounds(data, original.width, original.height)
-      : { x: 0, y: 0, width: original.width, height: original.height };
-    const width = o.width ?? trim.width,
-      height = o.height ?? trim.height;
-    validateExportSize(width, height);
     if (o.format === "jpeg" && hasAlpha && !o.background)
       throw new Error(
         "JPEG removes transparency. Enable flattening and choose a background colour.",
