@@ -11,19 +11,26 @@ import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const repository = process.argv[2] || join(root, "../qwen-image-2.1-worker");
+const args = process.argv.slice(2);
+const current = args.includes("--current");
+const repository = args.find(arg => arg !== "--current") || join(root, "../qwen-image-2.1-worker");
 const revision = "99c28f5d8a7fe0a5fa489ef4d619b1453198fccb";
 const sandbox = mkdtempSync(join(tmpdir(), "qwen-frozen-worker-"));
 let worker, vite, browser, origin, workerBase;
 
 async function start() {
-  const archive = join(sandbox, "worker.tar");
-  execFileSync("git", ["-C", repository, "archive", "-o", archive, revision]);
-  execFileSync("tar", ["-xf", archive, "-C", sandbox]);
+  const workerRoot = current ? resolve(repository) : sandbox;
+  if (!current) {
+    const archive = join(sandbox, "worker.tar");
+    execFileSync("git", ["-C", repository, "archive", "-o", archive, revision]);
+    execFileSync("tar", ["-xf", archive, "-C", sandbox]);
+  }
   const fixture = fileURLToPath(new URL("./frozen_worker.py", import.meta.url));
+  const env = { ...process.env, PYTHONPATH: workerRoot };
+  delete env.QWEN_RECOVERY_DIR;
   worker = spawn("uv", ["run", "--no-project", "--with", "Pillow==12.3.0", "python", fixture], {
-    cwd: sandbox,
-    env: { ...process.env, PYTHONPATH: sandbox },
+    cwd: workerRoot,
+    env,
     stdio: ["ignore", "pipe", "inherit"],
   });
   const lines = readline.createInterface({ input: worker.stdout });
@@ -35,7 +42,7 @@ async function start() {
   assert.ok(Number.isInteger(port) && port > 0, first);
   workerBase = "http://127.0.0.1:" + port;
   vite = await createServer({
-    root, mode: "test", envFile: false, logLevel: "error",
+    root, mode: "test", configFile: false, envFile: false, logLevel: "error",
     plugins: [{ name: "frozen-worker-config", configureServer(server) {
       server.middlewares.use((req, res, next) => {
         if (req.url !== "/config.json") return next();
@@ -108,6 +115,12 @@ try {
   assert.equal(last.num_inference_steps,12);
   assert.equal(last.images,0);
   assert.equal(last.seeds[0],'9223372036854775807');
+  assert.equal(last.model,'Qwen/Qwen-Image-2.1');
+  assert.equal(last.revision,'790c92633540aa0cb11d9abf19eb46d861714758');
+  assert.deepEqual(last.parameters, {
+    num_inference_steps: 12, true_cfg_scale: 1, output_resolution: 1024, use_kv_cache: true,
+  });
+  assert.deepEqual(last.output, [{width: 256, height: 256, mime_type: 'image/png'}]);
   console.log('PASS authenticated health, /run and /status; PNG with exact 63-bit maximum seed.');
   await basic.close();
 
@@ -116,6 +129,7 @@ try {
   await series.locator('#format').selectOption('webp');
   await series.locator('#transparent').check();
   await series.locator('#seed').fill('9223372036854775806');
+  await series.locator('#run-options > summary').click();
   await series.locator('#run-kind').selectOption('series');
   await series.locator('#series-total').fill('5');
   await generate(series);
@@ -178,13 +192,48 @@ try {
   await settings(limit,'Inline cap fixture',2048);
   await limit.locator('#seed').fill('70');
   await generate(limit);
-  await expect(limit.locator('#job-status')).toContainText('Encoded images exceed the inline output limit');
+  if (current) {
+    await verifyResult(limit,['70']);
+    await expect(limit.locator('.delivery-notice')).toContainText('Image dimensions were reduced');
+    const fitted = (await records()).at(-1);
+    assert.deepEqual(fitted.seeds, ['70']);
+    assert.equal(fitted.output[0].mime_type, 'image/png');
+    assert.ok(fitted.output[0].width < 2048);
+    assert.ok(fitted.response_bytes <= 8_000_000 - 4096);
+    console.log('PASS current worker fits the oversized PNG and WebUI displays the changed dimensions warning.');
+  } else {
+    await expect(limit.locator('#job-status')).toContainText('Encoded images exceed the inline output limit');
+    console.log('PASS legacy 8 MB rejection is surfaced.');
+  }
   await settings(limit,'Small PNG after output limit',256);
   await generate(limit);
   await verifyResult(limit,['70']);
-  console.log('PASS legacy 8 MB rejection is surfaced and a smaller retry works.');
+  const smaller = (await records()).at(-1);
+  assert.equal(smaller.output[0].width, 256);
+  assert.equal(smaller.num_inference_steps, 8);
   await limit.close();
-  console.log('Frozen browser requests handled:',(await records()).length);
+
+  const partial = await open();
+  await settings(partial, 'Partial delivery fixture');
+  await partial.locator('#seed').fill('80');
+  await partial.locator('#run-options > summary').click();
+  await partial.locator('#run-kind').selectOption('series');
+  await partial.locator('#series-total').fill('3');
+  await generate(partial);
+  if (current) {
+    await verifyResult(partial, ['80', '81', '82']);
+    await expect(partial.locator('#run-progress')).toContainText('completed · 3 / 3');
+    console.log('PASS current worker recovers the first encoder failure with CPU encoding and delivers all seeds.');
+  } else {
+    await expect(partial.locator('#job-status')).toContainText('Fixture could not encode seed 81');
+    await expect(partial.locator('.raw-variant img')).toHaveCount(0);
+    console.log('PASS archived worker surfaces an all-or-nothing encoding failure.');
+  }
+  const failedEncode = (await records()).at(-1);
+  assert.equal(failedEncode.num_images, 3);
+  assert.deepEqual(failedEncode.seeds, current ? ['80', '81', '82'] : []);
+  await partial.close();
+  console.log(`${current ? "Current" : "Frozen"} worker browser requests handled:`,(await records()).length);
 } finally {
   await browser?.close();
   await vite?.close();

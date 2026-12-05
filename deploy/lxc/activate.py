@@ -20,7 +20,35 @@ import uuid
 
 from deploy import normalize_runpod, normalize_turbo
 
-PUBLIC_FIELDS = {'gpuGiB', 'offload', 'workerOffload', 'safetyGiB', 'historyLimit'}
+PUBLIC_FIELDS = {'gpuGiB', 'offload', 'workerOffload', 'safetyGiB', 'historyLimit',
+                 'profileSource', 'profileCheckedAt', 'gpuPool', 'profileRevision'}
+
+
+def merge_public_defaults(built, previous):
+    """Preserve operator settings while migrating known obsolete endpoint defaults."""
+    merged = {**built, **previous}
+    def obsolete(old, new, model):
+        expected = {'base': ('as53m6a03455tj', 'ampere48-base-20261203'),
+                    'turbo': ('kvvrwkisxhk8h7', 'ampere48-20261201')}
+        endpoint, revision = expected[model]
+        return (new.get('profileRevision') == revision
+                and new.get('endpointId') == old.get('endpointId') == endpoint
+                and old.get('gpuGiB') == 80 and old.get('safetyGiB') == 3
+                and old.get('offload') == 'model'
+                and old.get('workerOffload', 'model') == 'model'
+                and not any(old.get(key) for key in ('profileRevision', 'profileSource', 'profileCheckedAt', 'gpuPool')))
+    for model in ('base', 'turbo'):
+        new = built.get('models', {}).get(model, {})
+        old = previous.get('models', {}).get(model, {})
+        if obsolete(old, new, model):
+            models = dict(merged.get('models', {}))
+            models[model] = {**old, **{key: value for key, value in new.items() if key in PUBLIC_FIELDS}}
+            merged['models'] = models
+        # Base is also published at the root for legacy clients. Migrate that
+        # exact known profile independently, preserving explicit operator values.
+        if model == 'base' and obsolete(previous, new, model):
+            merged.update({key: value for key, value in new.items() if key in PUBLIC_FIELDS})
+    return merged
 
 
 def atomic_write(path, content, mode=0o600):
@@ -176,16 +204,38 @@ def _activate(source, settings, base, run, check_health, release):
         if path.is_symlink():
             raise ValueError('Build output must not contain symlinks.')
         path.chmod(0o755 if path.is_dir() else 0o644)
-    defaults = json.loads((dist / 'config.json').read_text())
+    built_defaults = json.loads((dist / 'config.json').read_text())
+    defaults = built_defaults
     if previous and (current / 'config.json').is_file():
-        defaults.update(json.loads((current / 'config.json').read_text()))
+        defaults = merge_public_defaults(defaults, json.loads((current / 'config.json').read_text()))
     public = {name: value for name, value in defaults.items() if name in PUBLIC_FIELDS}
+    recorded_endpoint = defaults.get('endpointId')
+    if recorded_endpoint and recorded_endpoint != endpoint:
+        # Changing the runtime endpoint cannot carry the old endpoint's capacity
+        # or verification provenance into the new connection.
+        public = {name: value for name, value in built_defaults.items() if name in PUBLIC_FIELDS}
+        base_profile = built_defaults.get('models', {}).get('base', {})
+        if base_profile.get('endpointId') == endpoint:
+            public.update({name: value for name, value in base_profile.items() if name in PUBLIC_FIELDS})
+    elif not recorded_endpoint:
+        base_profile = defaults.get('models', {}).get('base', {})
+        if base_profile.get('endpointId') == endpoint:
+            public.update({name: value for name, value in base_profile.items() if name in PUBLIC_FIELDS})
     if public.get('workerOffload') in {'none', 'text_encoder', 'model', 'sequential'}:
         public['offload'] = public['workerOffload']
     public.update({'endpointId': endpoint, 'serverAuth': True})
     if runpod.get('RUNPOD_TURBO_API_KEY'):
         models = defaults.get('models', {})
-        turbo_defaults = {name: value for name, value in models.get('turbo', {}).items() if name in PUBLIC_FIELDS}
+        turbo = models.get('turbo', {})
+        # Capacity provenance for one endpoint cannot describe another one.
+        turbo_defaults = {name: value for name, value in turbo.items() if name in PUBLIC_FIELDS}
+        if turbo.get('endpointId') and turbo['endpointId'] != runpod['RUNPOD_TURBO_ENDPOINT_ID']:
+            built_turbo = built_defaults.get('models', {}).get('turbo', {})
+            turbo_defaults = (
+                {name: value for name, value in built_turbo.items() if name in PUBLIC_FIELDS}
+                if built_turbo.get('endpointId') == runpod['RUNPOD_TURBO_ENDPOINT_ID']
+                else {}
+            )
         public['models'] = {
             'base': {**public},
             'turbo': {**turbo_defaults, 'endpointId': runpod['RUNPOD_TURBO_ENDPOINT_ID'], 'serverAuth': True},
@@ -248,8 +298,8 @@ def _activate(source, settings, base, run, check_health, release):
         atomic_write(config / 'server.conf', server.encode(), 0o644)
         atomic_write(entry, f'include {config}/http.conf;\ninclude {config}/server.conf;\n'.encode(), 0o644)
         default_site.unlink(missing_ok=True)
-        point_current(current, release)
         command('nginx', '-t')
+        point_current(current, release)
         command('systemctl', 'enable', 'nginx')
         command('systemctl', 'restart', 'nginx')
         check_health(endpoint, certificate)

@@ -1,6 +1,7 @@
 import { $, node, button } from "../lib/dom";
 import { getJob, jobSummaries, remove } from "../storage/db";
 import { DEFAULTS } from "../api/contract";
+import { hasReceivedOutput } from '../storage/job-summary';
 import { TERMINAL } from "../api/runpod";
 import type { SavedJob } from "../api/jobs";
 import type { PendingSubmission } from "../generation/submission-guard";
@@ -40,6 +41,7 @@ export function bindHistory(context: HistoryContext) {
           created: Date.now(),
           status: "IN_QUEUE",
           input: { ...DEFAULTS },
+          metadataKnown: false,
         };
         $<HTMLDialogElement>("#content-dialog").close();
         await context.resume(record);
@@ -60,7 +62,7 @@ export function bindHistory(context: HistoryContext) {
         for (const record of records.slice(offset, offset + pageSize)) {
           const item = node("article", "history-item");
           item.append(
-            node("strong", "", record.status),
+            node("strong", "", record.decodePendingCount ? 'Received images need decoding' : record.status),
             node("span", "mono", record.runpodId),
             node(
               "small",
@@ -68,12 +70,21 @@ export function bindHistory(context: HistoryContext) {
               `${record.endpoint} · ${new Date(record.created).toLocaleString()}`,
             ),
           );
+          if (record.decodePendingCount)
+            item.append(button('Retry decoding received images', async () => {
+              const job = await getJob(record.id);
+              if (!job?.pendingResults?.length) throw new Error('Received images are no longer pending. View the saved results.');
+              $<HTMLDialogElement>('#content-dialog').close();
+              await context.resume(job);
+            }));
           if (record.error) item.append(node("p", "notice", record.error));
-          if (record.count)
+          const legacyReceived = record.pendingCount === undefined &&
+            (TERMINAL.has(record.status) || ['WORKER_ERROR', 'EXPIRED'].includes(record.status));
+          if (record.count || record.pendingCount || legacyReceived)
             item.append(
-              button("View results", async () => {
+              button(record.count || record.pendingCount ? "View results" : 'Check saved results', async () => {
                 const job = await getJob(record.id);
-                if (!job?.results?.length) throw new Error("Saved images are unavailable.");
+                if (!job || !hasReceivedOutput(job)) throw new Error("Saved images are unavailable.");
                 context.view(job);
                 $<HTMLDialogElement>("#content-dialog").close();
               }),

@@ -1,7 +1,10 @@
 import type { SavedJob, ResultImage } from "../api/jobs";
-import { RunpodHttpError, TERMINAL } from "../api/runpod";
+import { missingImageMessage, missingImageStatus } from "../api/delivery";
+import { RunpodHttpError, SubmissionNotSent, TERMINAL } from "../api/runpod";
 import { nextSeed } from "../api/contract";
 import type { GenerationPlan, PlannedRequest } from "./plan";
+import { acceptedJob, attemptsFor, resolveSavedCell } from './series-recovery';
+export interface AcceptedJobLink { id: string; runpodId: string; seed: string; count: number }
 export type RunState =
   | "ready"
   | "running"
@@ -19,8 +22,11 @@ export interface CellResult {
     | "omitted"
     | "unknown"
     | "unavailable"
+    | "recoverable"
     | "cancelled";
   job?: SavedJob;
+  accepted?: AcceptedJobLink;
+  attempts?: AcceptedJobLink[];
   result?: ResultImage;
   error?: string;
 }
@@ -41,7 +47,7 @@ export class SeriesRunner {
     private execute: (request: PlannedRequest) => Promise<SavedJob>,
     private changed: () => void,
     private cancelJob?: (job: SavedJob) => Promise<unknown>,
-    private beforeRequest?: () => Promise<void>,
+    private beforeRequest?: (request: PlannedRequest, original: CellResult[]) => Promise<void>,
   ) {
     for (const c of plan.cells) this.cells.set(c.id, { status: "pending" });
   }
@@ -57,8 +63,10 @@ export class SeriesRunner {
     this.currentJob = job;
     const fresh = !this.jobs.some((j) => j.id === job.id);
     if (fresh) this.jobs.push(job);
-    for (const c of this.currentRequest.cells)
-      this.cells.set(c.id, { ...this.cells.get(c.id)!, job });
+    for (const c of this.currentRequest.cells) {
+      const next = { ...this.cells.get(c.id)!, job, accepted: acceptedJob(job) };
+      this.cells.set(c.id, { ...next, attempts: attemptsFor(next) });
+    }
     this.changed();
     if (this.cancelRequested && this.cancelSent !== job.id) {
       this.cancelSent = job.id;
@@ -84,30 +92,27 @@ export class SeriesRunner {
     if (this.terminalFailure) return;
     const matching = this.plan.cells.filter(cell => this.cells.get(cell.id)?.job?.id === job.id);
     if (!matching.length) return;
+    for (const cell of matching) {
+      const previous = this.cells.get(cell.id)!;
+      const checked = resolveSavedCell(cell, previous, job, previous.job!.endpoint, previous.job!.model);
+      this.cells.set(cell.id, checked);
+    }
+    if (matching.some(cell => this.cells.get(cell.id)?.status === 'unavailable' &&
+        this.cells.get(cell.id)?.error?.includes('different request'))) {
+      this.state = 'failed'; this.error = 'Saved results do not match this series request. Reconcile before continuing.';
+      this.changed(); return;
+    }
+    if (job.protocolError) {
+      this.state = 'failed'; this.error = job.protocolError; this.changed();
+      return;
+    }
     const expected = new Set(Array.from({ length: job.input.num_images }, (_, i) => nextSeed(job.input.seed, i)));
     const returned = job.results?.map(image => image.seed) ?? [];
     const invalidSeeds = job.status === "COMPLETED" &&
       (new Set(returned).size !== returned.length || returned.some(seed => !expected.has(seed)));
-    for (const cell of matching) {
-      const matches = job.results?.filter((r) => r.seed === cell.input.seed) ?? [];
-      const result = matches.length === 1 ? matches[0] : undefined;
-      this.cells.set(cell.id, {
-        status:
-          job.status === "COMPLETED" && result
-            ? "completed"
-            : invalidSeeds ? "failed"
-            : job.status === "COMPLETED"
-              ? "omitted"
-            : job.status === "CANCELLED"
-              ? "cancelled"
-              : "failed",
-        job,
-        result,
-        error: invalidSeeds ? "RunPod returned duplicate or unexpected seeds." : job.error,
-      });
-    }
     this.state = invalidSeeds ? "failed" : this.completed === this.plan.cells.length ? "completed" : "stopped";
-    this.error = invalidSeeds ? "RunPod returned duplicate or unexpected seeds." : job.error || "";
+    this.error = invalidSeeds ? "RunPod returned duplicate or unexpected seeds." : job.error ||
+      matching.map(cell => this.cells.get(cell.id)!).find(cell => cell.status === 'unavailable')?.error || "";
     this.changed();
   }
   stop() {
@@ -137,23 +142,36 @@ export class SeriesRunner {
       this.currentRequest = request;
       this.currentJob = undefined;
       const original = request.cells.map(cell => this.cells.get(cell.id)!);
-      for (const c of request.cells)
-        this.cells.set(c.id, { status: "running" });
+      const markers: CellResult[] = original.map(cell => ({ status: 'running', attempts: attemptsFor(cell) }));
+      request.cells.forEach((cell, i) => this.cells.set(cell.id, markers[i]));
+      const restoreUnsent = () => request.cells.forEach((cell, i) => {
+        if (this.cells.get(cell.id) === markers[i]) this.cells.set(cell.id, original[i]);
+      });
       try {
-        if (this.beforeRequest) await this.beforeRequest();
+        if (this.beforeRequest) await this.beforeRequest(request, original);
       } catch (error) {
-        request.cells.forEach((cell, index) => this.cells.set(cell.id, original[index]));
+        restoreUnsent();
         this.error = error instanceof Error ? error.message : String(error);
         this.stopRequested = true;
       }
       if (this.stopRequested) {
-        request.cells.forEach((cell, index) => this.cells.set(cell.id, original[index]));
+        restoreUnsent();
         break;
       }
       this.changed();
       try {
         const job = await this.execute(request);
         this.known(job);
+        if (job.protocolError) {
+          for (const cell of request.cells) {
+            const matches = job.results?.filter(image => image.seed === cell.input.seed) ?? [];
+            const result = matches.length === 1 ? matches[0] : undefined;
+            this.cells.set(cell.id, { ...this.cells.get(cell.id), job, result, status: result ? 'completed' : 'unavailable', error: job.protocolError });
+          }
+          this.stopRequested = this.terminalFailure = true;
+          this.error = job.protocolError + ' Remaining requests were not submitted.';
+          break;
+        }
         if (
           job.status !== "COMPLETED" ||
           !job.results?.length || job.results.length > request.cells.length
@@ -171,8 +189,8 @@ export class SeriesRunner {
           throw new Error(`Worker returned unexpected seeds; expected ${request.cells.map(cell => cell.input.seed).join(", ")}.`);
         request.cells.forEach((cell) => {
           const result = duplicates.has(cell.input.seed) ? undefined : returned.get(cell.input.seed);
-          this.cells.set(cell.id, { status: result ? "completed" : "omitted", job, result,
-            error: result ? undefined : "Image unavailable in the received result. This image was not retried." });
+          this.cells.set(cell.id, { ...this.cells.get(cell.id), status: result ? "completed" : missingImageStatus(job, cell.input.seed), job, result,
+            error: result ? undefined : missingImageMessage(job, cell.input.seed) });
         });
         if (anomalous || request.cells.some(cell => this.cells.get(cell.id)?.status !== "completed")) {
           this.stopRequested = true;
@@ -185,12 +203,20 @@ export class SeriesRunner {
         }
       } catch (e) {
         this.error = e instanceof Error ? e.message : String(e);
+        if (e instanceof SubmissionNotSent) {
+          restoreUnsent();
+          this.stopRequested = true;
+          this.state = this.completed === this.plan.cells.length ? 'completed' : 'stopped';
+          this.currentJob = this.currentRequest = undefined;
+          this.changed();
+          return;
+        }
         const known = this.currentJob as SavedJob | undefined;
         const cancelled = this.cancelRequested && known?.status === "CANCELLED";
         const rejected = e instanceof RunpodHttpError && e.status >= 400 && e.status < 500 &&
           ![408, 429].includes(e.status);
         const stillRunning = known && !TERMINAL.has(known.status) && !["WORKER_ERROR", "EXPIRED"].includes(known.status);
-        this.state = cancelled ? "stopped" : known || rejected ? "failed" : "submission-uncertain";
+        this.state = cancelled || known?.pendingResults?.length ? "stopped" : known || rejected ? "failed" : "submission-uncertain";
         if (cancelled)
           this.error = "RunPod confirmed cancellation. Remaining requests were not submitted.";
         this.terminalFailure =
@@ -211,7 +237,8 @@ export class SeriesRunner {
             this.cells.set(c.id, {
               ...previous,
               result: known?.results?.find((r) => r.seed === c.input.seed),
-              status: stillRunning ? "running" : known
+              status: stillRunning ? "running" : known && missingImageStatus(known, c.input.seed) !== 'omitted'
+                ? missingImageStatus(known, c.input.seed) : known
                 ? known.status === "CANCELLED"
                   ? "cancelled"
                   : "failed"

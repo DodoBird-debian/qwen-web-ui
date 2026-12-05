@@ -391,7 +391,7 @@ test("upgrades v1 browser history and trims by metadata while retaining active j
   await page.locator("#generate").click();
   await expect(page.locator(".result-card")).toHaveCount(1);
   await page.locator("#history-open").click();
-  await expect(page.locator(".history-item")).toHaveCount(2);
+  await expect(page.locator(".history-item")).toHaveCount(3);
   const data = await page.evaluate(
     async () =>
       new Promise<any>((resolve) => {
@@ -406,7 +406,8 @@ test("upgrades v1 browser history and trims by metadata while retaining active j
         };
       }),
   );
-  expect(data.version).toBe(4);
+  expect(data.version).toBe(5);
   expect(data.checkpoints).toBe(true);
-  expect(data.keys.sort()).toEqual(["active", "audit-endpoint:latest"]);
+  // Image-bearing successes do not consume the empty-failure retention limit.
+  expect(data.keys.sort()).toEqual(["active", "audit-endpoint:latest", "old"]);
 });

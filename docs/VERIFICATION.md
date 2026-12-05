@@ -1,5 +1,52 @@
 # Verification record
 
+## Current verification — documentation refreshed 2026-12-05
+
+The latest completed local validity audit is **2026-12-04**. These counts are
+recorded evidence; this documentation refresh did not rerun the application suites.
+
+| Check | Recorded result and scope |
+| --- | --- |
+| Worker | **223 CPU tests passed**, including real Pillow files, SDK/fake HTTP, disk failures and fresh-process replay. No GPU model was loaded. |
+| WebUI unit | **265 tests passed** across 24 files. |
+| WebUI browser | **257 Chromium tests passed** against an isolated fixture server. The final IME assertion refinement subsequently passed all **24 mention tests**. |
+| Deployment fixtures | **26 tests passed** for installation, activation, profile migration and rollback using isolated files/commands. |
+| Build | TypeScript checking and the production Vite build passed. |
+| Live UI evidence | The LXC application/profile update was verified on **2026-12-03**, with Base and Turbo nominal 48-GiB defaults, explicit saved overrides and six route fixtures. Provider requests were blocked during the browser check. |
+| Worker deployment | The audited fixes remain local working-tree source; the audit did not publish their worker image or verify its presence in a live worker. |
+
+All 40 worker/UI review cycles were independently checked. Cycles 021/027/033
+remain rejected hypotheses. Historical replay fully confirms 36 outcomes; exact
+dirty-source snapshots are incomplete for UI cycles 005/019/023/034. Current
+controls and narrowly reintroduced defects were evaluated separately. Five
+test-oracle problems were corrected: missing handler-entry observation, overly
+strict URL/card/error-wording expectations, and a lock-wait fixture that rejected
+a legitimate waiter. Other assertions were strengthened to inspect data, state
+and actual composing keys before diagnostics or presentation preconditions.
+
+The combined workspace retains the detailed report at `cycles/VALIDITY.md` and
+137 selected hashed logs at `cycles/validity/audit-index.json`. The older dated
+records below preserve their original counts and environment scope. They do not
+replace the latest verification above. Physical devices/Safari, actual GPU image
+quality and peak memory, provider cancellation timing/billing, and recovery-volume
+survival remain unverified by these local tests.
+
+### Current recovery and editing coverage
+
+| Behavior | Permanent coverage |
+| --- | --- |
+| Returned-byte retention, local decode retry and honest recovery actions | [Local recovery](../tests/unit/local-recovery.test.ts), [received images](../tests/browser/received-image-recovery.spec.ts), [history](../tests/browser/pending-history.spec.ts) |
+| Protected history and additive raw/composite storage | [Retention](../tests/unit/storage-retention.test.ts), [composite merge](../tests/unit/composite-merge.test.ts), [native storage](../tests/browser/composite-recovery.spec.ts) |
+| Duplicate response identities, bounded captures and healthy siblings | [Identity rules](../tests/unit/output-identity.test.ts), [native protocol recovery](../tests/browser/protocol-recovery.spec.ts) |
+| Stale-series reconciliation, accepted receipt metadata and original-attempt ownership | [Series recovery](../tests/browser/series-recovery.spec.ts), [receipt metadata](../tests/browser/receipt-metadata.spec.ts), [saved originals](../tests/unit/saved-originals.test.ts) |
+| Staged project restore, mask import ownership/admission and active-stroke cache | [Project restore](../tests/browser/project-restore.spec.ts), [imports](../tests/browser/mask-import-ownership.spec.ts), [admission](../tests/browser/mask-admission.spec.ts), [strokes](../tests/browser/stroke-alpha.spec.ts) |
+| Stable inspector selection and bounded contact-sheet pages | [Inspector identity](../tests/browser/inspector-identity.spec.ts), [contact sheets](../tests/browser/contact-sheets.spec.ts) |
+| Rendered-crop alpha, reference format validation and resource cleanup | [Alpha export](../tests/browser/export-alpha.spec.ts), [reference encoding](../tests/browser/reference-encoding.spec.ts), [reference lifecycle](../tests/browser/reference-lifecycle.spec.ts) |
+| Field/range ownership and trusted composing-key handling | [Mention matrix](../tests/browser/mentions.spec.ts) |
+| Durable migration and newer drafts after failed writes | [Storage transition](../tests/browser/persistence-transition.spec.ts), [draft failures](../tests/browser/draft-write-failure.spec.ts) |
+| Exact wrapped seeds and submission/cancellation boundaries | [Wire fixtures](../tests/unit/seed-transport.test.ts), [native seed/ZIP identity](../tests/browser/seed-identity.spec.ts), [submission boundaries](../tests/unit/submission-boundaries.test.ts) |
+| Endpoint-scoped capacity and local-cookie stripping | [Runtime profile](../tests/unit/runtime-profile.test.ts), [native profiles](../tests/browser/runtime-profile.spec.ts), [actual Vite loopback proxy](../tests/packaging/vite_proxy.mjs) |
+
 ## 21 November 2026
 
 The documentation audit used WebUI `a331cf5`, current worker `09d4b54`, and frozen worker `99c28f5`. Dependencies, Git internals and generated output were outside the 32-file inventory.
@@ -236,6 +283,16 @@ The WebUI and worker fixes below map to repeatable checks. The archived-worker c
 The pinned RunPod SDK keeps partial output when handling `refresh_worker` and translates the flag to `stopPod`. Its stop monitor cancels the task. The adapter waits for cleanup before propagating cancellation. An active GPU step or encode can finish before the worker reaches a checkpoint. Hosted cancellation timing and billing remain open. [SDK result handling](https://github.com/runpod/runpod-python/blob/v1.12.0/runpod/serverless/modules/rp_job.py#L220-L261) · [SDK stop handling](https://github.com/runpod/runpod-python/blob/v1.12.0/runpod/serverless/modules/rp_scale.py#L291-L335)
 
 ### Running the checks
+
+Result recovery regressions run automatically with `npm run test:browser`.
+The suite exercises partial and failed decoding, recovery after provider expiry,
+cross-tab IndexedDB writes, quota failures, interrupted status reads, conflicting
+seeds, history cleanup, and unconfirmed submissions. Each case uses an isolated
+browser context and records observed submissions and polls as a Playwright
+attachment, including on failure. Image checks compare stored PNG checksums.
+[Result recovery suite](../tests/browser/result-recovery.spec.mjs)
+
+To run only these cases, use `npm run test:browser -- tests/browser/result-recovery.spec.mjs`.
 
 Run these from the WebUI checkout with Node dependencies installed. The archived-worker check also needs Git, tar, uv, Chromium, and a sibling worker checkout containing the frozen commit. Pass a worker checkout path as the script's first argument to use a different location.
 

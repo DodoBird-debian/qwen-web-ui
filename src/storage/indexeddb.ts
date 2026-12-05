@@ -1,14 +1,65 @@
 import type { ResultImage, SavedJob } from "../api/jobs";
-import { jobSummary, type JobSummary } from "./job-summary";
+import { hasAllDeliveredImages, isEmptyFailure, jobSummary, type JobSummary } from "./job-summary";
+import { uid } from '../lib/dom';
+import { quarantineSavedDuplicates } from '../api/response-capture';
+import { hasKnownRequest } from '../api/request-metadata';
 
 const jobStores = ["jobs", "job-summaries", "job-frames", "references"];
 
-/** Merge independently collected frames without losing undecoded image bytes. */
-export function mergeJobImages(previous: SavedJob, incoming: SavedJob): SavedJob {
+export async function sameBlob(a: Blob, b: Blob): Promise<boolean> {
+  if (a === b) return true;
+  if (a.size !== b.size || a.type !== b.type) return false;
+  // Bound scratch memory even for full-resolution source/mask snapshots.
+  for (let offset = 0; offset < a.size; offset += 1024 * 1024) {
+    const [left, right] = await Promise.all([a.slice(offset, offset + 1024 * 1024).arrayBuffer(),
+      b.slice(offset, offset + 1024 * 1024).arrayBuffer()]);
+    const bytes = new Uint8Array(left), other = new Uint8Array(right);
+    if (bytes.some((value, index) => value !== other[index])) return false;
+  }
+  return true;
+}
+
+async function sameEdit(a: SavedJob['inpaint'], b: SavedJob['inpaint']): Promise<boolean> {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const geometry = (snapshot: NonNullable<SavedJob['inpaint']>) => {
+    const t = snapshot.transform, p = snapshot.placement;
+    return [t.sourceWidth, t.sourceHeight, t.crop.x, t.crop.y, t.crop.width, t.crop.height,
+      t.width, t.height, t.scale, t.padX, t.padY, p ? [p.x, p.y, p.width, p.height] : null];
+  };
+  return JSON.stringify(geometry(a)) === JSON.stringify(geometry(b)) &&
+    await sameBlob(a.source, b.source) && await sameBlob(a.mask, b.mask);
+}
+
+/** Preserve verified raw frames; enrich only matching raw pixels and edit context. */
+export async function mergeJobImages(previous: SavedJob, incoming: SavedJob): Promise<SavedJob> {
+  if (previous.id !== incoming.id || (previous.endpoint && incoming.endpoint && previous.endpoint !== incoming.endpoint) ||
+      (previous.runpodId && incoming.runpodId && previous.runpodId !== incoming.runpodId))
+    throw new Error('Cannot merge results from different jobs.');
+  previous = { ...previous }; incoming = { ...incoming };
+  await quarantineSavedDuplicates(previous); await quarantineSavedDuplicates(incoming);
   const results = [...(previous.results ?? [])];
-  const knownSeeds = new Set(results.map(image => image.seed));
+  const knownSeeds = new Map(results.map((image, index) => [image.seed, index]));
+  const hadComposite = results.some(image => image.composite);
+  const promoteContext = !previous.inpaint && !!incoming.inpaint && !hadComposite;
+  let editMatches: Promise<boolean> | undefined, conflict = false;
   for (const image of incoming.results ?? []) {
-    if (!knownSeeds.has(image.seed)) results.push(image);
+    const index = knownSeeds.get(image.seed), prior = index === undefined ? undefined : results[index];
+    if (prior?.composite) continue; // A stale writer cannot clear a verified composite.
+    if (!image.composite) {
+      if (!prior) { knownSeeds.set(image.seed, results.length); results.push(image); }
+      continue;
+    }
+    editMatches ??= promoteContext ? Promise.resolve(true) : sameEdit(previous.inpaint, incoming.inpaint);
+    const compatible = await editMatches && (!prior || (prior.width === image.width && prior.height === image.height &&
+      prior.mime === image.mime && await sameBlob(prior.blob, image.blob)));
+    if (compatible) {
+      if (index === undefined) { knownSeeds.set(image.seed, results.length); results.push(image); }
+      else results[index] = { ...prior!, composite: image.composite };
+    } else {
+      conflict = true;
+      if (!prior) { const { composite, ...raw } = image; knownSeeds.set(image.seed, results.length); results.push(raw); }
+    }
   }
   const validatedSeeds = new Set(results.map(image => image.seed));
   const pendingResults: ResultImage[] = [];
@@ -22,13 +73,46 @@ export function mergeJobImages(previous: SavedJob, incoming: SavedJob): SavedJob
     if (candidates.length === 2) pendingResults[pendingResults.indexOf(candidates[1])] = image;
     else if (pendingResults.length < 8) pendingResults.push(image);
   }
-  const incomplete = results.length < incoming.input.num_images;
-  return {
+  const receivedResponses: NonNullable<SavedJob['receivedResponses']> = [];
+  for (const response of [...(previous.receivedResponses ?? []), ...(incoming.receivedResponses ?? [])]) {
+    const known = receivedResponses.find(item => item.id === response.id);
+    if (known) {
+      if (!await sameBlob(known.blob, response.blob)) throw new Error('Captured response identity conflicts. Download the current response before continuing.');
+    } else {
+      let duplicate = false;
+      for (const prior of receivedResponses) if (await sameBlob(prior.blob, response.blob)) { duplicate = true; break; }
+      if (!duplicate) receivedResponses.push(response);
+    }
+  }
+  if (receivedResponses.length > 8)
+    throw new Error('Too many conflicting captured responses. Download the current response before retrying storage.');
+  const protocolError = incoming.protocolError ?? previous.protocolError;
+  const requestOwner = hasKnownRequest(previous) && !hasKnownRequest(incoming) ? previous : incoming;
+  const merged = {
     ...incoming,
+    protocolError,
+    receivedResponses,
+    remoteStatus: incoming.remoteStatus ?? previous.remoteStatus,
+    returnedSeeds: incoming.returnedSeeds ?? previous.returnedSeeds,
+    deliverySeeds: incoming.deliverySeeds ?? previous.deliverySeeds,
+    inpaint: previous.inpaint ?? (hadComposite ? undefined : incoming.inpaint),
+    input: conflict && hasKnownRequest(previous) ? previous.input : requestOwner.input,
+    model: requestOwner.model ?? (hasKnownRequest(previous) ? previous.model : undefined),
+    metadataKnown: hasKnownRequest(requestOwner) ? true : requestOwner.metadataKnown,
     results,
     pendingResults,
+  };
+  return {
+    ...merged,
+    status: protocolError ? 'WORKER_ERROR' : merged.status,
+    warning: conflict ? [incoming.warning,
+      'A composite used different raw pixels or edit settings. The saved raw output was preserved.'].filter(Boolean).join(' ')
+      : incoming.warning,
+    error: protocolError ?? (!incoming.error && previous.error?.startsWith('Local composite failed') && results.some(image => !image.composite)
+      ? previous.error : incoming.error?.startsWith('Local composite failed') && results.length && results.every(image => image.composite)
+        ? undefined : incoming.error),
     decodeFailures: pendingResults.length > 0 ||
-      (incomplete && !!(previous.decodeFailures || incoming.decodeFailures)),
+      (!hasAllDeliveredImages(merged) && !!(previous.decodeFailures || incoming.decodeFailures)),
   };
 }
 function read<T>(op: IDBRequest<T>): Promise<T> {
@@ -83,6 +167,7 @@ async function storeJob(tx: IDBTransaction, job: SavedJob, oldKeys: string[]) {
   const { results, ...rest } = job;
   await read(tx.objectStore("jobs").put({
     ...rest, input: job.input && { ...job.input, images: [] }, referenceKeys: keys,
+    storageRevision: uid(),
   }));
   if (results?.length) tx.objectStore("job-frames").put(results, job.id);
   else tx.objectStore("job-frames").delete(job.id);
@@ -94,9 +179,9 @@ const DB_NAME = "qwen-image-studio";
 let connection: Promise<IDBDatabase> | undefined;
 function db(): Promise<IDBDatabase> {
   return (connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 4);
+    const request = indexedDB.open(DB_NAME, 5);
     request.onupgradeneeded = (event) => {
-      request.result.createObjectStore("checkpoints");
+      if (!request.result.objectStoreNames.contains('checkpoints')) request.result.createObjectStore("checkpoints");
       if (event.oldVersion >= 3) return;
       if (!request.result.objectStoreNames.contains("projects"))
         request.result.createObjectStore("projects", { keyPath: "id" });
@@ -170,24 +255,47 @@ export async function put(
   migrating = false,
 ): Promise<boolean> {
   const database = await db();
-  const tx = database.transaction(store === "jobs" ? jobStores : store, "readwrite");
-  const records = tx.objectStore(store);
-  return transactionResult(tx, async () => {
-    if (store === "projects") {
+  if (store === 'projects') {
+    const tx = database.transaction(store, 'readwrite'), records = tx.objectStore(store);
+    return transactionResult(tx, async () => {
       if (migrating && (await read(records.get(value.id)))?.created >= value.created) return false;
       await read(records.put(value));
-    } else {
-      const prior = await read(tx.objectStore("job-summaries").get(value.id)) as JobSummary | undefined;
-      if (prior?.count && !value.results?.length && !value.pendingResults?.length) return false;
-      const old = prior && await read(records.get(value.id));
-      const frames = prior?.count
-        ? await read(tx.objectStore("job-frames").get(value.id)) as ResultImage[] | undefined
-        : undefined;
-      if (old) value = mergeJobImages({ ...old, results: frames ?? [] }, value);
-      await storeJob(tx, value, old?.referenceKeys || []);
-    }
-    return true;
-  });
+      return true;
+    });
+  }
+  const incoming = structuredClone(value) as SavedJob;
+  await quarantineSavedDuplicates(incoming);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const snapshotTx = database.transaction(['jobs', 'job-frames', 'references']);
+    const [old, frames, oldImages] = await transactionResult(snapshotTx, async () => {
+      const [record, jobFrames] = await Promise.all([
+        read(snapshotTx.objectStore('jobs').get(incoming.id)),
+        read(snapshotTx.objectStore('job-frames').get(incoming.id)) as Promise<ResultImage[] | undefined>,
+      ]);
+      const images = record?.referenceKeys?.length
+        ? await Promise.all(record.referenceKeys.map(async (key: string) =>
+            (await read(snapshotTx.objectStore('references').get(key)))?.value))
+        : [];
+      return [record, jobFrames, images.filter((value: unknown): value is string => typeof value === 'string')];
+    });
+    if (frames?.length && !incoming.results?.length && !incoming.pendingResults?.length && !incoming.receivedResponses?.length &&
+        !(hasKnownRequest(incoming) && !hasKnownRequest(old))) return false;
+    // Blob reads complete before opening the write transaction. Native
+    // transactions would otherwise auto-commit while awaiting external I/O.
+    const previous = old
+      ? { ...old, input: old.input ? { ...old.input, images: oldImages } : old.input, results: frames ?? [] }
+      : undefined;
+    const merged = previous ? await mergeJobImages(previous, incoming) : incoming;
+    const tx = database.transaction(jobStores, 'readwrite');
+    const committed = await transactionResult(tx, async () => {
+      const current = await read(tx.objectStore('jobs').get(incoming.id));
+      if (!!current !== !!old || current?.storageRevision !== old?.storageRevision) return false;
+      await storeJob(tx, merged, current?.referenceKeys || []);
+      return true;
+    });
+    if (committed) return true;
+  }
+  throw new Error('Another tab kept updating this job. Retry saving the received images.');
 }
 export async function get<T>(store: "projects" | "jobs", id: string): Promise<T | undefined> {
   const database = await db();
@@ -195,7 +303,7 @@ export async function get<T>(store: "projects" | "jobs", id: string): Promise<T 
   const tx = database.transaction(jobStores);
   const record = await read(tx.objectStore("jobs").get(id));
   if (!record) return;
-  const { referenceKeys, ...job } = record;
+  const { referenceKeys, storageRevision, ...job } = record;
   const [frames, images] = await Promise.all([
     read(tx.objectStore("job-frames").get(id)),
     Promise.all(referenceKeys.map(async (key: string) => (await read(tx.objectStore("references").get(key))).value)),
@@ -231,17 +339,17 @@ export async function remove(store: "projects" | "jobs", id: string): Promise<vo
     }
   });
 }
-/** Delete an empty terminal failure only if it is still empty in this transaction. */
-export async function removeEmptyFailure(id: string): Promise<boolean> {
+/** Check/delete an empty terminal failure against one current transaction snapshot. */
+export async function removeEmptyFailure(id: string, apply = true): Promise<boolean> {
   const database = await db();
-  const tx = database.transaction(jobStores, "readwrite");
+  const tx = database.transaction(jobStores, apply ? "readwrite" : "readonly");
   return transactionResult(tx, async () => {
     const records = tx.objectStore("jobs");
     const job = await read(records.get(id));
     const frames = await read(tx.objectStore("job-frames").get(id)) as ResultImage[] | undefined;
-    if (!job || !["FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"].includes(job.status) ||
-        frames?.length || job.pendingResults?.length)
+    if (!isEmptyFailure(job) || frames?.length)
       return false;
+    if (!apply) return true;
     await read(records.delete(id));
     tx.objectStore("job-frames").delete(id);
     tx.objectStore("job-summaries").delete(id);

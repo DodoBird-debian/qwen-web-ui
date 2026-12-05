@@ -1,10 +1,29 @@
 # Qwen Image Studio
 
-Version **1.2.1** · standalone browser tools for the locked worker API.
+Version **1.2.1** · browser tools for the shared Base/Turbo worker request schema.
 
-A standalone web UI for the frozen Qwen-Image 2.1 RunPod worker. Production runs
+A standalone web UI for the current Qwen-Image 2.1 RunPod worker, with legacy
+request compatibility. Production runs
 **Nginx only**: static browser assets and an allowlisted RunPod HTTPS proxy. All
 editing, estimates, projects and image preparation run in the browser.
+
+## Current status
+
+Documentation refreshed **2026-12-05**. The completed 2026-12-04 validity review
+recorded **265 unit tests, 257 Chromium tests, 26 deployment-fixture tests** and a
+successful build. The final mention refinement also passed all 24 mention cases.
+The 40-cycle review corrected five faulty test oracles and documented four
+incomplete historical UI snapshots. [Verification and limits](docs/VERIFICATION.md).
+
+The UI application was deployed to the LXC on 2026-12-03. The later validity audit
+changed tests and did not deploy again. Local worker fixes require their own image
+publication; a UI release does not prove the live worker contains them. No paid
+GPU inference or measured memory/quality result is established by the local audit.
+
+The request schema remains compatible with the frozen baseline, while current
+worker delivery can compress, resize or return partial results. This UI validates
+response identities and uses actual delivered pixels and metadata.
+[Delivery and recovery behavior](docs/inference-and-delivery.md#current-delivery-and-recovery).
 
 ## Docker
 
@@ -39,7 +58,7 @@ See [LXC installation, updates and rollback](deploy/lxc/README.md).
 
 ## Features
 
-- All frozen worker request controls, native aspect presets, transparency and
+- All supported worker request controls, native aspect presets, transparency and
   independent reference-processing resolution.
 - Up to ten ordered references with `<imageN>` insertion, autocomplete, stable
   reorder behavior, previews, explicit resizing and compression. Aliases, reference roles,
@@ -143,7 +162,7 @@ instruction compliance depend on the model. A standalone sketch editor is deferr
 **Images & requests** is at the top of settings. Choose the 10-image shortcut for
 three sequential requests of **4 + 4 + 2**; the worker API never receives more
 than four images in one request. The 1/4/10/20 shortcuts, editable total, and
-1–4 images/request selector build the same frozen plan. Click a planned request
+1–4 images/request selector build the same request plan. Click a planned request
 to inspect its seeds and byte count without sending it. Current-run chips show
 each request's state and jump to its results.
 
@@ -182,6 +201,22 @@ accepted job by its original ID, then confirm **Continue missing images** to sta
 unsent or omitted cells. Reloading or closing stops browser dispatch while remote
 jobs already submitted can continue.
 
+Receipt-first recovery restores a saved series request, model and edit snapshot
+before collecting its accepted job. The accepted ID can precede its per-cell
+links; a matching persisted in-flight batch is linked before collection.
+Already received raw/pending images are retained when metadata is restored,
+and missing composites are prepared locally. A stale ID-only placeholder cannot
+replace restored request metadata. If the plan or accepted identity cannot be
+verified, the UI labels the original request unknown and preserves raw output
+without attaching another request's edit snapshot.
+
+Contact sheet export opens a layout preview with page counts and dimensions.
+Comparison exports can keep their columns in bounded pages (with unselected
+cells blank), or explicitly wrap selected cells into a compact sheet. Pages keep
+cell order, seed and parameter labels. Multiple pages download together as a ZIP
+with a full label manifest. The existing 16,384-pixel side and 20-million-pixel
+canvas limits remain enforced; the exporter does not silently change grid axes.
+
 Image history stays visible across Generate, Image edit, Inpaint and Outpaint.
 Its recent thumbnails open saved generations without changing the job currently
 being polled or cancelled. **All jobs** opens older history; **Current generation**
@@ -189,16 +224,53 @@ returns to the current run. Completed image jobs and partial raw results are kep
 until you delete them. Switching menus and starting another run do not remove them.
 Small previews decode one at a time; full-resolution files remain available.
 
+Received images that fail browser decoding stay downloadable from their result
+cards. The activity panel and Job history offer **Retry decoding received images**;
+an older history row may offer **Check saved results** until its summary is updated.
+Local retry does not refetch bytes already captured. **Retrieve accepted job again**
+explicitly checks the same provider job when a fresh copy is needed, without
+submitting generation. Missing received bytes can still be retrieved by the
+accepted ID. History listing reads summaries; full job data loads when an action
+is used. A decoder error is displayed as received images needing decoding, and
+delivery warnings count actual returned seeds rather than decoded previews.
+
 Workers may return a smaller batch to fit their response limit. Every received
 image is retained, missing images are labelled, and warnings explain JPEG fallback
-or transparency flattened on white. Series/grid results map by seed; a partial batch
+or transparency flattened on white. Series/grid results map by accepted job and seed; a partial batch
 stops remaining requests without automatically regenerating omitted images.
 
 Results for the active run remain accessible even beyond the ordinary history limit.
 They stay as compressed Blobs; decoded bitmaps load on demand. Large runs still need
 browser RAM. ZIP export accepts up to 100 files / 100 MB; export smaller selections
 when necessary. ZIPs contain results and non-secret metadata, not portable projects.
-Target-size export cannot rescue a result rejected by the frozen worker's output cap.
+Target-size export needs received bytes; it cannot recover a result that was never delivered. Retrieve the accepted job or an operator recovery copy first.
+
+### Recovery and editing safeguards
+
+Returned seeds are checked for duplicate, unexpected and inconsistent identities.
+An ambiguous response is captured for inspection; healthy unique siblings remain
+usable, and ambiguity blocks automatic continuation. Received/pending bytes and
+verified results are protected from routine history trimming in session and
+persistent storage. Local composites merge only with matching raw/edit identity.
+
+Reopened series reconcile every accepted cell with newer saved bytes before
+selecting missing work and after asynchronous pre-submit gates. Same-seed images
+from another comparison request cannot satisfy a cell. Saved-original warnings
+include the logical settings and original provider job, including older accepted
+attempts of that same cell.
+
+Project restore stages new content before replacing unsaved editor state. Mask
+imports follow the latest operation for their region, active strokes cannot poison
+the finished alpha cache, and reference mentions preserve field/range ownership
+and native composition keys. Inspector selection follows current cell/job/image
+identity across recovery and reorder. JPEG alpha admission inspects the rendered
+crop, so discarded transparent margins do not block an opaque trimmed export.
+
+Browser-storage enablement is serialized with writes and reports failed durable
+saves while preserving their newest session bytes. Draft autosave tracks newer
+edits independently of an older failed write and offers **Retry saving draft**
+without repeatedly retrying an unchanged failing draft. Downloads/backups remain
+important when closing a session or removing browser storage.
 
 ### Limits and estimates
 
@@ -207,6 +279,17 @@ orientation. Limits: ten references, 20 million pixels each, 40 million total an
 100:1 aspect ratio. Resize/re-encoding is always explicit; JPEG flattens alpha on
 white. Browsers can emit different PNG/WebP bytes from Pillow while remaining
 valid worker references.
+
+Mask imports apply the same header pixel/aspect admission before native decoding.
+An impossible source-size match is rejected early while allowing dimensions that
+EXIF orientation can swap; decoded dimensions are checked again before creating a mask canvas.
+The previous mask is kept when admission or decoding fails.
+
+Reference preparation accepts a candidate only when its encoded MIME, actual
+header and dimensions match the selected conversion. Unsupported-format fallbacks
+produce a capability error and leave the original reference usable. The preview
+reports the accepted format and actual base64 size. Supported conversions retain
+reference ID, alias and role; rejected/closed candidates release their resources.
 
 The estimator independently ports the frozen `memory.py` formulas from worker
 commit `99c28f5d8a7fe0a5fa489ef4d619b1453198fccb`. GPU capacity, the flat safety addition and offload
@@ -237,6 +320,34 @@ peak, including a physical four-image batch, rather than multiplied per image.
 Profiles persist per endpoint and work without entering API credentials. Legacy
 `headroomGiB` settings migrate to `safetyGiB` with conservative whole-GiB rounding.
 
+The capacity note distinguishes an endpoint default, a saved browser override,
+and an unverified fallback. Runtime profiles apply only to their configured
+endpoint. Base (`as53m6a03455tj`) and Turbo (`kvvrwkisxhk8h7`) each use the
+nominal **48 GiB** `AMPERE_48` pool. Base was verified independently on 2026-12-03;
+Turbo's original profile was captured on 2026-12-01 and rechecked on 2026-12-03.
+`profileSource`, `profileCheckedAt`, `gpuPool` and `profileRevision` retain the
+configuration provenance. This is a dated endpoint configuration check, not
+measured usable CUDA memory. Saved browser overrides keep precedence and are explicitly shown
+beside the server default; review them before live testing.
+
+LXC activation migrates only the recognized old Base/Turbo 80 GiB/model/+3
+samples without provenance. It preserves custom endpoint IDs, different operator values
+and explicitly sourced profiles. Capacity metadata for one endpoint is never
+copied to a different configured endpoint. This migration takes effect
+when deploying the new release; editing a local file does not change a live site.
+Before live testing, save the served `/config.json` and compare it with the
+currently selected pool's nominal capacity, then separately check the browser
+note and worker startup memory:
+
+```sh
+python3 deploy/lxc/check-profile.py public/config.json --endpoint as53m6a03455tj --gpu-gib 48
+python3 deploy/lxc/check-profile.py public/config.json --endpoint kvvrwkisxhk8h7 --gpu-gib 48
+```
+
+The command is offline and submits no jobs. Pass `--saved-profile FILE.json` with
+a JSON object containing the saved browser profile to check it too; a different capacity fails the preflight.
+Use the served config file instead of `public/config.json` to verify deployment.
+
 Green sequential and blue physical-batch bars share the same GPU-capacity scale;
 amber segments show the flat safety addition. The **1–4× batch preview** defaults
 to 4× and does not change the requested Images count. Expand the comparison for
@@ -262,8 +373,7 @@ it repeats conditioning work and still cannot guarantee a single image fits.
 
 Stopping polling or closing the tab does not cancel remote work. Submission
 timeouts are never automatically retried. If a submission response is lost,
-check RunPod before submitting again. RunPod currently retains asynchronous
-results for 30 minutes after completion. This static UI does not run background
+check RunPod before submitting again. Provider result retention is finite; save received bytes locally before expiry. This static UI does not run background
 polling when the browser is closed.
 
 ## Modules
@@ -284,7 +394,7 @@ src/components/   studio layout, controls, estimates, references and results
 src/app.ts        application orchestration
 nginx/            restricted proxy, static serving and non-root startup
 deploy/lxc/       native guest installation and update path
-tests/            contract/geometry/parity, browser and real Nginx checks
+tests/            contract/geometry/parity, browser recovery and real Nginx checks
 ```
 
 The project has no runtime dependency on the worker repository.
@@ -304,7 +414,9 @@ npm test
 npm run build
 ```
 
-Vite includes a development RunPod proxy. Production uses Nginx and its strict
+Vite includes a development RunPod proxy. It strips incoming Cookie, site
+Authorization and the browser override header before forwarding the selected
+provider bearer credential. Production uses Nginx and its strict
 route/body policies. Keep the development server local/trusted.
 
 Browser checks use Chromium and mock RunPod; no paid inference is submitted:

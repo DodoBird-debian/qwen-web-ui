@@ -27,6 +27,95 @@ SETTINGS = {'RUNPOD_API_KEY': DUMMY_KEY, 'RUNPOD_ENDPOINT_URL': 'https://api.run
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_known_turbo_capacity_migrates_through_actual_redeployment(self):
+        source, host = self.fixture()
+        legacy = {'endpointId': 'kvvrwkisxhk8h7', 'gpuGiB': 80, 'offload': 'model', 'safetyGiB': 3}
+        (source / 'dist/config.json').write_text(json.dumps({'gpuGiB': 80, 'models': {'turbo': legacy}}))
+        turbo = {'RUNPOD_TURBO_API_KEY': 'rpa_turbo_fixture', 'RUNPOD_TURBO_ENDPOINT_ID': legacy['endpointId']}
+        with patch.dict(SETTINGS, turbo):
+            self.activate(source, host)
+            shutil.copyfile(ROOT / 'public/config.json', source / 'dist/config.json')
+            self.activate(source, host)
+        public = json.loads((host / 'opt/qwen-image-studio/current/config.json').read_text())
+        self.assertEqual(public['gpuGiB'], 80)
+        self.assertEqual(public['models']['turbo']['gpuGiB'], 48)
+        self.assertEqual(public['models']['turbo']['gpuPool'], 'AMPERE_48')
+        self.assertEqual(public['models']['turbo']['profileCheckedAt'], '2026-12-01T22:18:50.316253+00:00')
+        self.assertTrue(public['models']['turbo']['serverAuth'])
+
+    def test_capacity_migration_preserves_custom_operator_profiles_and_endpoint_scope(self):
+        built = json.loads((ROOT / 'public/config.json').read_text())
+        legacy = {'endpointId': 'kvvrwkisxhk8h7', 'gpuGiB': 80, 'offload': 'model', 'safetyGiB': 3}
+        for change in ({'gpuGiB': 96}, {'endpointId': 'custom'}, {'offload': 'none'},
+                       {'profileSource': 'Operator'}, {'profileRevision': 'operator-1'}, {'safetyGiB': 5}):
+            with self.subTest(change=change):
+                previous = {'models': {'turbo': {**legacy, **change}}}
+                self.assertEqual(activate.merge_public_defaults(built, previous)['models'], previous['models'])
+        source, host = self.fixture()
+        shutil.copyfile(ROOT / 'public/config.json', source / 'dist/config.json')
+        with patch.dict(SETTINGS, {'RUNPOD_TURBO_API_KEY': 'rpa_fixture', 'RUNPOD_TURBO_ENDPOINT_ID': 'another-pool'}):
+            self.activate(source, host)
+        public = json.loads((host / 'opt/qwen-image-studio/current/config.json').read_text())
+        self.assertEqual(public['models']['turbo'], {'endpointId': 'another-pool', 'serverAuth': True})
+
+    def test_known_base_and_turbo_capacities_migrate_independently_on_redeployment(self):
+        source, host = self.fixture()
+        base = {'endpointId': 'as53m6a03455tj', 'gpuGiB': 80, 'offload': 'model', 'safetyGiB': 3}
+        turbo = {**base, 'endpointId': 'kvvrwkisxhk8h7'}
+        legacy = {**base, 'models': {'base': base, 'turbo': turbo}}
+        (source / 'dist/config.json').write_text(json.dumps(legacy))
+        settings = {'RUNPOD_ENDPOINT_ID': base['endpointId'],
+                    'RUNPOD_ENDPOINT_URL': 'https://api.runpod.ai/v2/' + base['endpointId'],
+                    'RUNPOD_TURBO_ENDPOINT_ID': turbo['endpointId'], 'RUNPOD_TURBO_API_KEY': DUMMY_KEY}
+        with patch.dict(SETTINGS, settings):
+            self.activate(source, host)
+            shutil.copyfile(ROOT / 'public/config.json', source / 'dist/config.json')
+            self.activate(source, host)
+        public = json.loads((host / 'opt/qwen-image-studio/current/config.json').read_text())
+        self.assertEqual(public['gpuGiB'], 48)
+        for model in ('base', 'turbo'):
+            self.assertEqual(public['models'][model]['gpuGiB'], 48)
+            self.assertEqual(public['models'][model]['gpuPool'], 'AMPERE_48')
+            self.assertTrue(public['models'][model]['serverAuth'])
+
+    def test_base_migration_preserves_explicit_operator_values(self):
+        built = json.loads((ROOT / 'public/config.json').read_text())
+        legacy = {'endpointId': 'as53m6a03455tj', 'gpuGiB': 80, 'offload': 'model', 'safetyGiB': 3}
+        for change in ({'gpuGiB': 96}, {'endpointId': 'custom'}, {'offload': 'none'},
+                       {'profileSource': 'Operator'}, {'profileRevision': 'operator-1'}, {'safetyGiB': 5}):
+            with self.subTest(change=change):
+                previous = {**legacy, **change, 'models': {'base': {**legacy, **change}}}
+                merged = activate.merge_public_defaults(built, previous)
+                self.assertEqual(merged['gpuGiB'], previous['gpuGiB'])
+                self.assertEqual(merged['models']['base'], previous['models']['base'])
+
+    def test_fresh_base_profile_is_scoped_and_dropped_when_runtime_endpoint_changes(self):
+        source, host = self.fixture()
+        shutil.copyfile(ROOT / 'public/config.json', source / 'dist/config.json')
+        with patch.dict(SETTINGS, {'RUNPOD_ENDPOINT_ID': 'as53m6a03455tj',
+                                 'RUNPOD_ENDPOINT_URL': 'https://api.runpod.ai/v2/as53m6a03455tj'}):
+            self.activate(source, host)
+        current = host / 'opt/qwen-image-studio/current/config.json'
+        public = json.loads(current.read_text())
+        self.assertEqual(public['gpuGiB'], 48)
+        self.assertEqual(public['gpuPool'], 'AMPERE_48')
+        self.activate(source, host)  # Fixture endpoint differs from the known Base endpoint.
+        changed = json.loads(current.read_text())
+        self.assertEqual(changed['endpointId'], 'fixture')
+        self.assertEqual(changed['gpuGiB'], 80)
+        self.assertNotIn('gpuPool', changed)
+        self.assertNotIn('profileSource', changed)
+
+    def test_profile_preflight_checks_public_and_saved_browser_capacity_without_network(self):
+        config = ROOT / 'public/config.json'
+        command = [sys.executable, str(ROOT / 'deploy/lxc/check-profile.py'), str(config),
+                   '--endpoint', 'kvvrwkisxhk8h7', '--gpu-gib', '48']
+        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run([*command[:-1], '80'], capture_output=True).returncode, 0)
+        saved = self.base / 'browser-profile.json'
+        saved.write_text(json.dumps({'gpuGiB': 80}))
+        self.assertNotEqual(subprocess.run([*command, '--saved-profile', str(saved)], capture_output=True).returncode, 0)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='qwen-deploy-test-')
         self.addCleanup(self.temp.cleanup)
@@ -440,6 +529,39 @@ class DeploymentTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse((cache / name).exists())
+
+    def test_switching_back_to_builtin_endpoints_restores_verified_profiles(self):
+        source, host = self.fixture()
+        shutil.copyfile(ROOT / 'public/config.json', source / 'dist/config.json')
+        custom = {'RUNPOD_ENDPOINT_ID': 'custom-base',
+                  'RUNPOD_ENDPOINT_URL': 'https://api.runpod.ai/v2/custom-base',
+                  'RUNPOD_TURBO_ENDPOINT_ID': 'custom-turbo',
+                  'RUNPOD_TURBO_API_KEY': 'rpa_turbo_fixture'}
+        with patch.dict(SETTINGS, custom):
+            self.activate(source, host)
+        builtin = {'RUNPOD_ENDPOINT_ID': 'as53m6a03455tj',
+                   'RUNPOD_ENDPOINT_URL': 'https://api.runpod.ai/v2/as53m6a03455tj',
+                   'RUNPOD_TURBO_ENDPOINT_ID': 'kvvrwkisxhk8h7',
+                   'RUNPOD_TURBO_API_KEY': 'rpa_turbo_fixture'}
+        with patch.dict(SETTINGS, builtin):
+            self.activate(source, host)
+        public = json.loads((host / 'opt/qwen-image-studio/current/config.json').read_text())
+        self.assertEqual(public['gpuGiB'], 48)
+        self.assertEqual(public['gpuPool'], 'AMPERE_48')
+        for model in ('base', 'turbo'):
+            self.assertEqual(public['models'][model]['gpuGiB'], 48)
+            self.assertEqual(public['models'][model]['gpuPool'], 'AMPERE_48')
+
+    def test_install_script_atomic_swap_preserves_http_conf_and_rolls_back(self):
+        script = ROOT / 'deploy/lxc/install.sh'
+        checked = subprocess.run(['sh', '-n', str(script)], capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        text = script.read_text()
+        self.assertNotIn('ln -sfn', text)
+        self.assertIn('mv -Tf', text)
+        self.assertIn('if [ ! -f /etc/qwen-image-studio/http.conf ]; then', text)
+        self.assertIn('cp -p "$backup/http.conf" /etc/qwen-image-studio/http.conf', text)
+        self.assertIn('cp -p "$backup/qwen-image-studio.conf" /etc/nginx/conf.d/qwen-image-studio.conf', text)
 
 
 if __name__ == '__main__':

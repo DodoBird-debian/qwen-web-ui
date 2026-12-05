@@ -15,6 +15,8 @@ export interface RunpodJob {
   delayTime?: number;
   executionTime?: number;
 }
+/** A local preflight veto before the provider request was started. */
+export class SubmissionNotSent extends Error {}
 export class RunpodHttpError extends Error {
   constructor(
     readonly status: number,

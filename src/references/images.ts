@@ -76,10 +76,12 @@ export function inspectImage(buffer: ArrayBuffer): {
       dimensions: { width: number; height: number; mime: string } | undefined;
     while (offset + 4 < data.length) {
       if (data[offset++] !== 0xff) throw new Error("Invalid JPEG marker.");
-      while (data[offset] === 0xff) offset++;
+      while (offset < data.length && data[offset] === 0xff) offset++;
+      if (offset >= data.length) throw new Error("Invalid JPEG marker.");
       const marker = data[offset++];
       if (marker === 0xda || marker === 0xd9) break;
       if (marker >= 0xd0 && marker <= 0xd7) continue;
+      if (offset + 2 > data.length) throw new Error("Invalid JPEG segment.");
       const size = view.getUint16(offset, false);
       if (size < 2 || offset + size > data.length)
         throw new Error("Invalid JPEG segment.");
@@ -120,6 +122,7 @@ export async function toBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Unable to read image."));
+    reader.onabort = () => reject(new Error("Image read was cancelled."));
     reader.onload = () => resolve(String(reader.result).split(",")[1]);
     reader.readAsDataURL(blob);
   });
@@ -144,6 +147,7 @@ export async function loadReference(
     height = bitmap.height;
   bitmap.close();
   validateSize(width, height);
+  const base64 = await toBase64(typedBlob);
   return {
     id,
     name,
@@ -151,7 +155,7 @@ export async function loadReference(
     url: URL.createObjectURL(typedBlob),
     width,
     height,
-    base64: await toBase64(typedBlob),
+    base64,
   };
 }
 export function releaseReference(reference: Reference): void {
@@ -194,21 +198,30 @@ export async function resizeReference(
   const bitmap = await createImageBitmap(reference.blob, {
     imageOrientation: "from-image",
   });
-  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-  const ctx = canvas.getContext("2d")!;
-  if (format === "jpeg") {
-    ctx.fillStyle = "#fff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  let canvas: HTMLCanvasElement | undefined;
+  try {
+    try {
+      const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+      canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext("2d")!;
+      if (format === "jpeg") {
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    } finally { bitmap.close(); }
+    const mime = `image/${format}`;
+    const encoded = await canvasBlob(canvas!, mime, quality / 100);
+    if (encoded.type !== mime)
+      throw new Error(`This browser cannot encode ${format.toUpperCase()}; choose PNG or another supported format.`);
+    const header = inspectImage(await encoded.arrayBuffer());
+    if (header.mime !== mime || header.width !== canvas!.width || header.height !== canvas!.height)
+      throw new Error('Encoded reference header does not match the requested format or dimensions.');
+    const resized = await loadReference(encoded, reference.name, reference.id);
+    return { ...resized, alias: reference.alias, role: reference.role };
+  } finally {
+    if (canvas) canvas.width = canvas.height = 1;
   }
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  const resized = await loadReference(
-    await canvasBlob(canvas, `image/${format}`, quality / 100),
-    reference.name,
-    reference.id,
-  );
-  return { ...resized, alias: reference.alias, role: reference.role };
 }

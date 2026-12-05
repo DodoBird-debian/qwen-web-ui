@@ -1,5 +1,5 @@
 import { alphaOf, putAlpha, canvas } from "./inpaint";
-import { canvasBlob, inspectImage } from "../references/images";
+import { canvasBlob, inspectImage, validateSize } from "../references/images";
 import { uid } from "../lib/dom";
 import {
   REGION_COLOURS,
@@ -13,6 +13,11 @@ export interface Region extends RegionDescription {
 }
 export interface SavedRegion extends RegionDescription {
   blob: Blob;
+}
+export interface PreparedEditorContent {
+  source: HTMLCanvasElement;
+  regions: Region[];
+  loaded: boolean;
 }
 interface State {
   selected: string;
@@ -28,6 +33,7 @@ export class MaskEditor {
   pixelRevision = 0;
   private alphaCache = new WeakMap<HTMLCanvasElement, Uint8Array>();
   private loadVersion = 0;
+  private maskImports = new WeakMap<HTMLCanvasElement, object>();
   tool: Tool = "brush";
   private strokeTool: Tool = "brush";
   brushSize = 60;
@@ -127,6 +133,78 @@ export class MaskEditor {
   beginSourceLoad() {
     return ++this.loadVersion;
   }
+  sourceLoadIsCurrent(version: number) { return version === this.loadVersion; }
+  /** Decode a complete project without touching live pixels, regions or undo. */
+  async prepareContent(blob?: Blob, mask?: Blob, regions?: SavedRegion[]): Promise<PreparedEditorContent> {
+    const allocated: HTMLCanvasElement[] = [];
+    const read = async (value: Blob, source: boolean, expected?: HTMLCanvasElement) => {
+      if (!(value instanceof Blob) || value.size > 50_000_000) throw new Error('Invalid saved image file.');
+      const header = inspectImage(await value.arrayBuffer());
+      validateSize(header.width, header.height);
+      const bitmap = await createImageBitmap(value, source ? { imageOrientation: 'from-image' } : {});
+      try {
+        validateSize(bitmap.width, bitmap.height);
+        if (expected && (bitmap.width !== expected.width || bitmap.height !== expected.height))
+          throw new Error('Saved mask dimensions must match the source.');
+        const layer = source ? canvas(bitmap.width, bitmap.height) : this.createMask(bitmap.width, bitmap.height);
+        allocated.push(layer);
+        layer.getContext('2d')!.drawImage(bitmap, 0, 0);
+        return layer;
+      } finally { bitmap.close(); }
+    };
+    try {
+      if (!blob) {
+        if (mask || regions) throw new Error('Saved masks require a source image.');
+        return { source: canvas(1, 1), regions: [], loaded: false };
+      }
+      const source = await read(blob, true);
+      const combined = mask ? await read(mask, false, source) : undefined;
+      const prepared: Region[] = [];
+      if (regions) {
+        if (!regions.length || regions.length > 8 || regions.length * source.width * source.height > 40_000_000)
+          throw new Error('Invalid saved region count.');
+        for (const { blob: pixels, ...region } of regions) {
+          if (!region.id || prepared.some(item => item.id === region.id) || typeof region.name !== 'string' ||
+              typeof region.instruction !== 'string' || typeof region.enabled !== 'boolean' ||
+              !REGION_COLOURS.includes(region.colour) ||
+              (region.feather !== undefined && (!Number.isFinite(region.feather) || region.feather < 0)))
+            throw new Error('Invalid saved region metadata.');
+          prepared.push({ ...region, mask: await read(pixels, false, source) });
+        }
+        if (combined) { combined.width = combined.height = 1; }
+      } else {
+        const layer = combined ?? this.createMask(source.width, source.height);
+        if (!combined) allocated.push(layer);
+        prepared.push({ id: uid(), name: `${REGION_NAMES[0]} region`, colour: REGION_COLOURS[0],
+          instruction: '', enabled: true, mask: layer });
+      }
+      return { source, regions: prepared, loaded: true };
+    } catch (error) {
+      for (const layer of allocated) layer.width = layer.height = 1;
+      throw error;
+    }
+  }
+  discardContent(content: PreparedEditorContent) {
+    for (const layer of [content.source, ...content.regions.map(region => region.mask)]) layer.width = layer.height = 1;
+  }
+  commitContent(content: PreparedEditorContent, version: number): boolean {
+    if (!this.sourceLoadIsCurrent(version)) return false;
+    if (this.active) throw new Error('Finish drawing before restoring a project.');
+    this.loadVersion++;
+    this.source.replaceWith(content.source);
+    this.source = content.source;
+    this.regions = content.regions;
+    this.loaded = content.loaded;
+    this.selected = this.regions[0]?.id ?? '';
+    this.sourceId = uid();
+    this.undoStack = []; this.redoStack = [];
+    this.temporaryPan = false; this.pointerId = undefined; this.strokeBase = undefined; this.zoom = 1;
+    for (const layer of [this.overlay, this.foreground]) {
+      layer.width = this.source.width; layer.height = this.source.height;
+    }
+    this.mount(); this.fit(); this.updateCursor(); this.changed();
+    return true;
+  }
   async load(blob: Blob, mask?: Blob, version = this.beginSourceLoad()) {
     const bitmap = await createImageBitmap(blob, {
       imageOrientation: "from-image",
@@ -170,8 +248,8 @@ export class MaskEditor {
     this.changed();
     return true;
   }
-  private createMask() {
-    const layer = canvas(this.source.width, this.source.height);
+  private createMask(width = this.source.width, height = this.source.height) {
+    const layer = canvas(width, height);
     layer.className = "mask-layer";
     layer.tabIndex = 0;
     layer.setAttribute("aria-label", "Paint selected edit region");
@@ -304,6 +382,9 @@ export class MaskEditor {
   }
   /** Cached immutable alpha snapshots are shared by metadata-only undo entries. */
   alpha(mask: HTMLCanvasElement): Uint8Array {
+    // A held stroke can be read by debounced preparation between pointer moves.
+    // Such a snapshot must not become the cache for later painted pixels.
+    if (this.active && this.strokeTool !== 'pan' && mask === this.mask) return alphaOf(mask);
     let value = this.alphaCache.get(mask);
     if (!value) {
       value = alphaOf(mask);
@@ -377,17 +458,20 @@ export class MaskEditor {
     e.preventDefault();
     this.mask.focus({ preventScroll: true });
     this.mask.setPointerCapture(e.pointerId);
-    this.active = true;
     this.strokeTool = this.temporaryPan ? "pan" : this.tool;
     this.pointerId = e.pointerId;
     this.screenPoint = { x: e.clientX, y: e.clientY };
     this.start = this.previous = this.point(e);
     if (this.strokeTool !== "pan") {
+      // Capture completed pixels first: shape base and undo can share the same
+      // immutable cached array rather than reading the whole canvas twice.
       this.snapshot();
       if (this.strokeTool === "rectangle" || this.strokeTool === "ellipse")
         this.strokeBase = this.alpha(this.mask);
       this.alphaCache.delete(this.mask);
+      this.maskImports.delete(this.mask);
     }
+    this.active = true;
     if (this.strokeTool === "brush" || this.strokeTool === "erase")
       this.stroke(this.start, this.start);
   }
@@ -453,7 +537,10 @@ export class MaskEditor {
     if (this.mask.hasPointerCapture(e.pointerId))
       this.mask.releasePointerCapture(e.pointerId);
     this.strokeBase = undefined;
-    if (this.strokeTool !== "pan") this.changed();
+    if (this.strokeTool !== "pan") {
+      this.alphaCache.delete(this.mask);
+      this.changed();
+    }
     this.updateCursor();
   }
   clear() {
@@ -515,23 +602,40 @@ export class MaskEditor {
   }
   async importMask(blob: Blob) {
     if (!this.loaded) throw new Error("Load a source first.");
-    if (blob.size > 50_000_000) throw new Error("Mask exceeds 50 MB.");
+    if (this.active) throw new Error("Finish drawing before importing a mask.");
     const version = this.loadVersion;
     const target = this.mask;
-    inspectImage(await blob.arrayBuffer());
-    const b = await createImageBitmap(blob);
-    if (version !== this.loadVersion || !this.regions.some(region => region.mask === target)) {
-      b.close();
+    const operation = {};
+    // A newer attempt owns this region even when its read or validation fails.
+    // Keep the last committed mask; an older in-flight import cannot replace it.
+    this.maskImports.set(target, operation);
+    const current = () => !this.active && version === this.loadVersion && this.maskImports.get(target) === operation &&
+      this.regions.some(region => region.mask === target);
+    let b: ImageBitmap;
+    try {
+      if (blob.size > 50_000_000) throw new Error("Mask exceeds 50 MB.");
+      const buffer = await blob.arrayBuffer();
+      if (!current()) return;
+      const header = inspectImage(buffer);
+      validateSize(header.width, header.height);
+      // Orientation can exchange dimensions, but it cannot change either side's length.
+      if (!((header.width === this.source.width && header.height === this.source.height) ||
+            (header.width === this.source.height && header.height === this.source.width)))
+        throw new Error('Mask dimensions must match the source.');
+      b = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+    } catch (error) {
+      if (current()) throw error;
       return;
     }
-    if (b.width !== this.source.width || b.height !== this.source.height) {
-      b.close();
-      throw new Error("Mask dimensions must match the source.");
-    }
-    const c = canvas(b.width, b.height),
-      ctx = c.getContext("2d")!;
-    ctx.drawImage(b, 0, 0);
-    b.close();
+    let c: HTMLCanvasElement;
+    try {
+      if (!current()) return;
+      if (b.width !== this.source.width || b.height !== this.source.height)
+        throw new Error("Mask dimensions must match the source.");
+      c = canvas(b.width, b.height);
+      c.getContext("2d")!.drawImage(b, 0, 0);
+    } finally { b.close(); }
+    const ctx = c.getContext("2d")!;
     const p = ctx.getImageData(0, 0, c.width, c.height).data,
       a = new Uint8Array(c.width * c.height);
     for (let i = 0; i < a.length; i++)

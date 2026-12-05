@@ -1,4 +1,5 @@
 /** Persistence is optional. Runtime resources and credentials never enter repositories. */
+import { isEmptyFailure } from '../storage/job-summary';
 export type StoreName = "projects" | "jobs";
 export interface Repository {
   put(store: StoreName, value: any): Promise<void>;
@@ -40,5 +41,11 @@ export class MemoryRepository implements Repository {
   }
   async remove(store: StoreName, id: string) {
     this.stores[store].delete(id);
+  }
+  removeEmptyFailure(id: string): boolean {
+    // Keep the predicate and deletion synchronous: an awaited disk operation
+    // must not let trimming delete a newer session image from its old snapshot.
+    if (!isEmptyFailure(this.stores.jobs.get(id))) return false;
+    return this.stores.jobs.delete(id);
   }
 }

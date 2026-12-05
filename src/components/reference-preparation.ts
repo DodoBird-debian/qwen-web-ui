@@ -55,7 +55,7 @@ export function openReferencePreparation(
       if (candidate) releaseReference(candidate);
       candidate = updated;
       preview.src = updated.url;
-      report.textContent = `${original.width}×${original.height} → ${updated.width}×${updated.height}. Base64: ${bytesLabel(original.base64.length)} → ${bytesLabel(updated.base64.length)}.`;
+      report.textContent = `${updated.blob.type.replace('image/', '').toUpperCase()} · ${original.width}×${original.height} → ${updated.width}×${updated.height}. Base64: ${bytesLabel(original.base64.length)} → ${bytesLabel(updated.base64.length)}.`;
       apply.disabled = false;
       inspect.disabled = false;
     },
@@ -70,6 +70,7 @@ export function openReferencePreparation(
     candidate = undefined;
     preview.src = original.url;
     apply.disabled = true;
+    inspect.disabled = false;
     report.textContent = "Preparing preview…";
     $<HTMLInputElement>("#compress-quality", body).disabled =
       $<HTMLSelectElement>("#compress-format", body).value === "png";

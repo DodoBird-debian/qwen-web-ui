@@ -138,7 +138,7 @@ export async function encodeExport(
     original.height = bitmap.height;
     const ctx = original.getContext("2d", { willReadFrequently: true })!;
     ctx.drawImage(bitmap, 0, 0);
-    const fullPixels = o.trim || !o.focus
+    const fullPixels = o.trim
       ? ctx.getImageData(0, 0, original.width, original.height).data : undefined;
     const bounds = o.trim
       ? trimBounds(fullPixels!, original.width, original.height)
@@ -147,27 +147,10 @@ export async function encodeExport(
       height = o.height ?? bounds.height;
     validateExportSize(width, height);
     const trim = o.focus ? focusCrop(bounds, width, height, o.focus) : bounds;
-    const pixels = !o.focus ? fullPixels! : ctx.getImageData(Math.floor(trim.x), Math.floor(trim.y),
-      Math.ceil(trim.x + trim.width) - Math.floor(trim.x),
-      Math.ceil(trim.y + trim.height) - Math.floor(trim.y)).data;
-    let hasAlpha = false;
-    for (let i = 3; i < pixels.length; i += 4)
-      if (pixels[i] < 255) {
-        hasAlpha = true;
-        break;
-      }
-    if (o.format === "jpeg" && hasAlpha && !o.background)
-      throw new Error(
-        "JPEG removes transparency. Enable flattening and choose a background colour.",
-      );
     const output = document.createElement("canvas");
     output.width = width;
     output.height = height;
     const out = output.getContext("2d")!;
-    if (o.format === "jpeg") {
-      out.fillStyle = o.background || "#ffffff";
-      out.fillRect(0, 0, width, height);
-    }
     out.drawImage(
       original,
       trim.x,
@@ -179,6 +162,20 @@ export async function encodeExport(
       width,
       height,
     );
+    // Gate the actual crop/resampling result, before optional JPEG flattening.
+    // Discarded source margins cannot make an opaque rendered crop transparent.
+    const pixels = out.getImageData(0, 0, width, height).data;
+    let hasAlpha = false;
+    for (let i = 3; i < pixels.length; i += 4)
+      if (pixels[i] < 255) { hasAlpha = true; break; }
+    if (o.format === 'jpeg') {
+      if (hasAlpha && !o.background)
+        throw new Error('JPEG removes transparency. Enable flattening and choose a background colour.');
+      out.globalCompositeOperation = 'destination-over';
+      out.fillStyle = o.background || '#ffffff';
+      out.fillRect(0, 0, width, height);
+      out.globalCompositeOperation = 'source-over';
+    }
     const encode = async (q: number) => {
       signal?.throwIfAborted();
       const blob = await canvasBlob(output, `image/${o.format}`, q / 100);

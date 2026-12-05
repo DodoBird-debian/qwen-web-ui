@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Recovery and validity audit — documented 2026-12-05
+
+- Complete the 40-cycle implementation and independent validity review. Preserve
+  original observations and document the four unavailable dirty UI snapshots.
+- Retain pending/captured bytes, validate response multiplicity and request identity,
+  protect image-bearing history, and merge composites only with matching raw/edit identity.
+- Reconcile saved series before selecting or dispatching missing work; restore
+  exact receipt metadata and scope saved-original warnings to accepted cell attempts.
+- Stage project restoration, enforce latest region-import ownership and early mask
+  admission, and keep completed mask alpha/undo state current after held strokes.
+- Resolve inspector selection by current identity; export bounded comparison pages;
+  validate actual reference formats and rendered JPEG crop alpha.
+- Preserve mention field/range ownership and native composition behavior. Serialize
+  persistence transitions and save newer drafts after an older failed write.
+- Correct Base/Turbo endpoint profiles to nominal 48 GiB with dated provenance and
+  explicit browser overrides. Strip local cookies at the Vite upstream boundary.
+- Correct five test oracles and strengthen data/identity/failure assertions. The
+  latest recorded audit passes 265 UI unit, 257 browser and 26 deployment-fixture
+  tests plus the build; the final mention refinement passes its 24-test group.
+- Distinguish the 2026-12-03 LXC application deployment from local worker fixes
+  requiring a separate image publication. No version bump or deployment is part
+  of this documentation refresh. [Current verification](docs/VERIFICATION.md#current-verification--documentation-refreshed-2026-12-05)
+
+### Earlier unreleased changes
+
 - Place validation beside Generate and keep only active/unresolved activity sticky.
 - Add mode-aware source loading, paste-to-source for empty edit canvases, reference/result source selection, collapsible history and responsive editor panels.
 - Consolidate image/request controls, show active presets and explicitly enable negative prompts with CFG 2.

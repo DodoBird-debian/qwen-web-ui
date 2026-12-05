@@ -16,8 +16,11 @@ import { compilePrompt, referenceUses, roleInstruction } from "./references/prom
 import { bindMentions } from "./references/mentions";
 import { RunControls } from "./components/run-controls";
 import { SeriesRunner, type CellResult } from "./generation/runner";
-import { planSeries, remainingRequests, type GenerationPlan } from "./generation/plan";
-import { discardSeries, openSeries, recoveredJob, savedSeries, SeriesCheckpoint, unresolvedCells } from "./generation/series-checkpoint";
+import { acceptedJob, attemptsFor, refreshSeriesResults } from './generation/series-recovery';
+import { savedOriginalMessage, savedOriginalWarnings } from './generation/saved-originals';
+import { planSeries, remainingRequests, type GenerationPlan, type PlannedRequest } from "./generation/plan";
+import { discardSeries, openSeries, recoveredJob, restoreSeriesJobMetadata, savedSeries, SeriesCheckpoint, unresolvedCells } from "./generation/series-checkpoint";
+import { hasKnownRequest } from './api/request-metadata';
 import {
   getJob,
   put,
@@ -26,11 +29,12 @@ import {
   persistenceEnabled,
 } from "./storage/db";
 import { bindHistory } from "./components/history";
+import { hasReceivedOutput } from './storage/job-summary';
 import { ImageHistory } from "./components/image-history";
 import { openReferencePreparation } from "./components/reference-preparation";
 import { bindConnection } from "./components/connection";
 import { EndpointConnections, MODEL_LABELS, type ModelVariant } from "./api/endpoints";
-import { normalizeProfile } from "./estimates/profile";
+import { runtimeProfile, selectProfile, profileDescription, type RuntimeProfile } from './estimates/runtime-profile';
 import { bindGPUConfig, syncGPUInputs } from "./components/gpu-config";
 import { loadProfile, saveProfile } from "./storage/db";
 import { bindProjects, type ReusedInpaint, type WorkspaceProject } from "./components/projects";
@@ -88,7 +92,8 @@ let mode: Mode = "generate",
 let lastEdit = '[data-mode="edit"]';
 let workspaceView: "editor" | "results" = "editor";
 const connections = new EndpointConnections();
-const modelProfiles: Record<ModelVariant, Profile> = { base: { ...defaultProfile }, turbo: { ...defaultProfile } };
+const modelProfiles: Partial<Record<ModelVariant, RuntimeProfile>> = {};
+let profileManual = false;
 let endpoint = "",
   working = false,
   submitting = false,
@@ -98,9 +103,9 @@ function workerOffload() {
   return connections.offload(endpoint);
 }
 function endpointProfile(): Profile {
-  const saved = normalizeProfile(loadProfile(endpoint));
-  const defaults = modelProfiles[connections.model];
-  return saved ?? { ...defaults, offload: workerOffload() ?? defaults.offload };
+  const selected = selectProfile(endpoint, modelProfiles[connections.model], loadProfile(endpoint), workerOffload());
+  profileManual = selected.manual;
+  return selected.profile;
 }
 let ready:
   | {
@@ -348,6 +353,7 @@ function resultActions() {
     inpaint: (image: ResultImage, variant: "raw" | "composite") =>
       loadSource(variant === "composite" ? image.composite || image.blob : image.blob, "Result", true),
     reuse,
+    recover: working || manager.polling ? undefined : resume,
   };
 }
 function renderRun(identity: number) {
@@ -358,13 +364,13 @@ function renderRun(identity: number) {
   const cellsNow = [...runner.cells.values()];
   const known = acceptedSeriesJob();
   $("#run-message").textContent =
-    (known && !runner.active ? `Accepted RunPod job ${known.runpodId} · ${known.endpoint}. Check its status before continuing.` : runner.error) ||
+    (known?.protocolError || (known && !runner.active ? `Accepted RunPod job ${known.runpodId} · ${known.endpoint}. Check its status before continuing.` : runner.error)) ||
     `${runner.plan.kind === "grid" ? "Comparison" : "Consecutive seeds"} · base seed ${runner.plan.baseSeed} · ${Math.floor((Date.now() - runner.started) / 1000)}s elapsed. ${runner.state === "stopped" ? "Unsent requests were not submitted." : runner.active ? "Browser must remain open." : ""}`;
   const uncertain = unconfirmedSeriesCells();
   const pendingSave = submissionGuard.pending && runner.jobs.some(job => job.storageError &&
     job.endpoint === submissionGuard.pending?.endpoint && job.runpodId === submissionGuard.pending?.id);
   const unavailable = working || runner.active || (!!submissionGuard.pending && !pendingSave) || !!known || seriesBlocked();
-  $("#series-reconcile").hidden = !known || runner.active;
+  $("#series-reconcile").hidden = !known || runner.active || !!known.protocolError;
   $("#series-verify").hidden = !uncertain.length || runner.active;
   $("#series-continue").hidden = !cellsNow.some(cell => cell.status === "pending" || cell.status === "omitted");
   $("#series-retry").hidden = !cellsNow.some(cell => cell.status === "failed" || cell.status === "cancelled");
@@ -400,12 +406,13 @@ function renderRun(identity: number) {
   const cells = runner.plan.cells.map((c) => ({
     id: c.id,
     label: c.label,
+    seed: c.input.seed,
     ...runner!.cells.get(c.id)!,
   }));
   const key = cells
-    .map((c) => `${c.id}:${c.status}:${c.result?.id || ""}:${c.error || ""}`)
-    .join("|");
-  if (key !== runRenderKey) {
+    .map((c) => `${c.id}:${c.status}:${c.result?.id || ""}:${c.error || ""}:${c.job?.error || ''}:${!!c.result?.composite}`)
+    .join("|") + `|recover:${!working && !manager.polling}`;
+  if (key !== runRenderKey || cells.some(cell => cell.status === 'recoverable' || cell.status === 'unavailable')) {
     runRenderKey = key;
     results.showCollection(
       `run-${identity}`,
@@ -514,8 +521,9 @@ function renderMode() {
   $("#prompt-label").textContent = runControls.kind === "variants" ? "Shared prompt (optional)" : "Your prompt";
   document.querySelectorAll<HTMLElement>(".modes .mode").forEach(element =>
     element.setAttribute("aria-pressed", String(element.classList.contains("active"))));
+  const hasResults = hasReceivedOutput(viewedJob) || !!runner || hasReceivedOutput(manager.current);
   const showingResults =
-    (!!viewedJob?.results?.length || !!runner || !!manager.current?.results?.length) &&
+    hasResults &&
     (mode !== "inpaint" || workspaceView === "results");
   $(".workspace").classList.toggle("workspace-showing-results", showingResults);
   $(".workspace").classList.toggle(
@@ -535,7 +543,7 @@ function renderMode() {
   $("#view-results").hidden =
     mode !== "inpaint" ||
     showingResults ||
-    (!viewedJob?.results?.length && !runner && !manager.current?.results?.length);
+    !hasResults;
   $("#history-current").hidden = !viewedJob || (!runner && !manager.current);
   updateGenerateLabel();
 }
@@ -575,7 +583,7 @@ $("#history-current").addEventListener("click", () => {
   viewedJob = undefined;
   runRenderKey = "";
   if (runner) renderRun(runId);
-  else if (manager.current?.results?.length) showJob(manager.current);
+  else if (manager.current && hasReceivedOutput(manager.current)) showJob(manager.current);
   renderMode();
 });
 function viewHistoryJob(record: SavedJob) {
@@ -660,12 +668,17 @@ function renderRefs() {
 }
 async function addFiles(files: File[], useAsSource = false) {
   const loaded: Reference[] = [];
-  try {
-    if (references.length + files.length + (mode === "inpaint" ? 2 : 0) > 10)
+  const checkSlots = (count: number) => {
+    const reserved = !useAsSource && mode === "inpaint" ? 2 : 0;
+    if (references.length + count + reserved > 10)
       throw new Error(
         "At most ten references, including inpaint source and guide.",
       );
+  };
+  try {
+    checkSlots(files.length);
     for (const file of files) loaded.push(await loadReference(file, file.name));
+    checkSlots(loaded.length);
     validateReferences([...references, ...loaded]);
     if (useAsSource) {
       const previous = ordered().slice();
@@ -860,6 +873,9 @@ async function refresh() {
   renderMode();
   renderSubmissionGuard();
   syncGPUInputs(profile, workerOffload());
+  const configured = modelProfiles[connections.model];
+  $("#gpu-profile-note").textContent = profileDescription(profile, profileManual,
+    configured?.endpointId === endpoint ? configured : undefined);
   for (const item of document.querySelectorAll<HTMLElement>(
     "[data-reference-uses]",
   )) {
@@ -1227,6 +1243,7 @@ bindGPUConfig({
   workerOffload,
   setProfile: (value) => {
     profile = value;
+    profileManual = true;
   },
   change: scheduleRefresh,
 });
@@ -1249,7 +1266,7 @@ function unconfirmedSeriesCells(): [string, CellResult][] {
 }
 function acceptedSeriesJob() {
   return runner && [...runner.cells.values()].find(cell =>
-    (cell.status === "running" || cell.status === "unavailable") && cell.job)?.job;
+    (cell.status === "running" || cell.status === "unavailable" || cell.status === 'recoverable') && cell.job)?.job;
 }
 function seriesBlocked() {
   return !!unconfirmedSeriesCells().length ||
@@ -1294,10 +1311,26 @@ function createSeriesRunner(plan: GenerationPlan, journal: SeriesCheckpoint): Se
   runRenderKey = "";
   seriesJournal = journal;
   let storageErrorShown = false;
+  const originals = new WeakMap<PlannedRequest, CellResult[]>();
+  function checkUnsent(request: PlannedRequest) {
+    if (created.state !== 'running')
+      throw new Error('Series stopped before submission. Unsent images were not submitted.');
+    if (request.cells.some(cell => {
+      const current = created.cells.get(cell.id)!;
+      return current.status !== 'running' || !!current.job || !!current.result;
+    }) || [...created.cells.values()].some(cell => ['unavailable', 'recoverable', 'unknown'].includes(cell.status) ||
+        (cell.status === 'running' && !!cell.job)))
+      throw new Error('Saved results changed before submission. Recovered images were kept; unsent images were not submitted.');
+  }
   const created: SeriesRunner = new SeriesRunner(
     plan,
     request => submitJob(seriesTransport ?? connections.client(journal.endpoint), journal.endpoint,
-      request.prepared, journal.inpaint, journal.model, journal.id),
+      request.prepared, journal.inpaint, journal.model, journal.id, async () => {
+        // Acquiring the submission guard can await IndexedDB. Recheck after
+        // that final asynchronous gate and before starting the provider POST.
+        await refreshSeriesResults(created, journal, { request, original: originals.get(request)! });
+        checkUnsent(request);
+      }),
     () => {
       renderRun(identity);
       void journal.save(created).catch(error => {
@@ -1307,7 +1340,12 @@ function createSeriesRunner(plan: GenerationPlan, journal: SeriesCheckpoint): Se
       });
     },
     job => cancelJob(job, seriesTransport),
-    () => journal.save(created),
+    async (request, original) => {
+      originals.set(request, original);
+      await journal.save(created);
+      await refreshSeriesResults(created, journal, { request, original });
+      checkUnsent(request);
+    },
   );
   return created;
 }
@@ -1350,6 +1388,7 @@ async function reopenSeries(id: string) {
       submissionGuard.completed(job.endpoint, job.runpodId);
       opened.reconcile(job);
     }
+    await restored.journal.save(opened);
   } finally {
     working = false;
     if (runner) renderRun(runId);
@@ -1359,7 +1398,10 @@ async function reopenSeries(id: string) {
 function linkUnconfirmed(cells: [string, CellResult][], job: SavedJob) {
   const current = runner!;
   if (!current.jobs.some(item => item.id === job.id)) current.jobs.push(job);
-  for (const [id] of cells) current.cells.set(id, { status: "running", job });
+  for (const [id, previous] of cells) {
+    const next: CellResult = { ...previous, status: 'running', job, accepted: acceptedJob(job), attempts: attemptsFor(previous) };
+    current.cells.set(id, { ...next, attempts: attemptsFor(next) });
+  }
 }
 async function continueSeries(retry: boolean) {
   if (!runner || !seriesJournal || working || seriesBlocked() ||
@@ -1385,13 +1427,20 @@ async function continueSeries(retry: boolean) {
       return;
     }
   }
+  await refreshSeriesResults(current, journal);
+  await journal.save(current);
+  renderRun(runId);
+  if ([...current.cells.values()].some(cell => ['running', 'unavailable', 'recoverable', 'unknown'].includes(cell.status))) return;
   if (submissionGuard.pending) return;
   const requests = remainingRequests(current.plan, cell => {
     const state = current.cells.get(cell.id)!.status;
+    if (current.cells.get(cell.id)!.result) return false;
     return retry ? state === "failed" || state === "cancelled" : state === "pending" || state === "omitted";
   });
   if (!requests.length) return;
   const count = requests.reduce((total, request) => total + request.cells.length, 0);
+  const savedOmissions = await savedOriginalWarnings(current, requests, journal);
+  if (savedOmissions.length && !window.confirm(savedOriginalMessage(savedOmissions, journal.endpoint))) return;
   const action = retry ? "Retrying failed or cancelled images" : "Continuing missing images";
   try {
     seriesTransport = connections.client(journal.endpoint);
@@ -1567,20 +1616,20 @@ function showJob(record: SavedJob) {
     WORKER_ERROR: "Worker returned an error",
   };
   $("#job-status").textContent =
-    `${messages[record.status] || record.status} · ${record.runpodId}${record.error ? ` · ${record.error}` : ""}${record.warning ? ` · ${record.warning}` : ""}`;
+    `${record.pendingResults?.length && !record.protocolError ? 'Received images need decoding' : messages[record.status] || record.status} · ${record.runpodId}${record.error ? ` · ${record.error}` : ""}${record.warning ? ` · ${record.warning}` : ""}`;
   renderActivity();
-  if (record.results?.length && !viewedJob && !runner) {
+  if (hasReceivedOutput(record) && !viewedJob && !runner) {
     const firstPresentation = displayedJob !== record.id;
     displayedJob = record.id;
     results.show(record, resultActions());
     $("#result-count").textContent =
-      `${record.results.length} result${record.results.length === 1 ? "" : "s"}`;
+      `${record.results?.length || 0} result${record.results?.length === 1 ? "" : "s"}`;
     workspaceView = "results";
     renderMode();
     if (firstPresentation) $("#results").scrollIntoView({ block: "start" });
   }
 }
-async function resume(record: SavedJob) {
+async function resume(record: SavedJob, refresh = false) {
   const pending = submissionGuard.pending;
   if (
     pending?.id &&
@@ -1605,7 +1654,9 @@ async function resume(record: SavedJob) {
     let saved: SavedJob | undefined;
     try { saved = await getJob(record.id); }
     catch { toast("Browser history could not be read. Checking the remote job.", true); }
-    if (saved?.results?.length && !saved.decodeFailures && saved.results.length >= saved.input.num_images) {
+    saved = await restoreSeriesJobMetadata(record.endpoint, record.runpodId, saved ?? record, pending?.seriesId);
+    if (!refresh && saved?.results?.length && !saved.protocolError && !saved.decodeFailures && saved.results.length >= saved.input.num_images &&
+        !(saved.inpaint && saved.results.some(image => !image.composite))) {
       if (saved.storageError) {
         saved.storageError = false;
         try { await put("jobs", saved); }
@@ -1622,7 +1673,7 @@ async function resume(record: SavedJob) {
     }
     // An in-memory job can have newer status or cancellation state.
     const current = manager.current?.id === record.id ? manager.current : undefined;
-    record = current?.input.prompt ? current : saved ?? current ?? record;
+    record = current && hasKnownRequest(current) ? current : saved ?? current ?? record;
     let transport: RunpodClient;
     try {
       transport = connections.client(record.endpoint);
@@ -1643,13 +1694,14 @@ async function resume(record: SavedJob) {
       seriesJournal = undefined;
       $("#run-status").hidden = true;
     }
-    await manager.follow(transport, record);
+    await manager.follow(transport, record, refresh ? 'remote' : record.pendingResults?.length ? 'local' : 'resume');
   } catch (error) {
     if (!(error instanceof DOMException && error.name === "AbortError"))
       toast(String(error), true);
   } finally {
     working = false;
     if (runner) renderRun(runId);
+    else if (manager.current) showJob(manager.current);
     await refreshSavedSeries().catch(() => toast("Saved series could not be listed.", true));
     scheduleRefresh();
   }
@@ -1811,16 +1863,42 @@ async function captureProject(): Promise<WorkspaceProject> {
   return { ...snapshot, source, mask, regions };
 }
 async function restoreProject(project: WorkspaceProject) {
+  project = structuredClone(project);
+  if (!['generate', 'edit', 'inpaint'].includes(project.mode) || !Array.isArray(project.references) ||
+      !project.input || typeof project.input.prompt !== 'string' || typeof project.input.seed !== 'string' ||
+      ['width', 'height', 'num_images', 'num_inference_steps', 'quality', 'true_cfg_scale', 'output_resolution']
+        .some(key => typeof (project.input as any)[key] !== 'number') ||
+      typeof project.input.transparent !== 'boolean' || typeof project.input.use_kv_cache !== 'boolean' ||
+      !['png', 'jpeg', 'webp'].includes(project.input.output_format) ||
+      (project.input.negative_prompt !== undefined && typeof project.input.negative_prompt !== 'string') ||
+      typeof project.crop !== 'boolean' || typeof project.padding !== 'string' || typeof project.feather !== 'string' ||
+      (project.instruction !== undefined && typeof project.instruction !== 'string') ||
+      (project.expansion && ['left', 'right', 'top', 'bottom', 'seam']
+        .some(key => typeof (project.expansion as any)[key] !== 'number')))
+    throw new Error('Invalid saved project settings.');
+  const version = editor.beginSourceLoad(), signature = draftSignature();
   const loaded: Reference[] = [];
+  let content: Awaited<ReturnType<MaskEditor['prepareContent']>> | undefined;
   try {
-    for (const ref of project.references)
+    for (const ref of project.references) {
+      if (typeof ref.id !== 'string' || loaded.some(item => item.id === ref.id) || typeof ref.name !== 'string' ||
+          (ref.alias !== undefined && typeof ref.alias !== 'string') || (ref.role !== undefined && typeof ref.role !== 'string'))
+        throw new Error('Invalid saved reference metadata.');
       loaded.push({
         ...(await loadReference(ref.blob, ref.name, ref.id)),
         alias: ref.alias,
         role: ref.role,
       });
+    }
+    validateReferences(loaded);
+    content = await editor.prepareContent(project.source, project.mask, project.regions);
+    if (!editor.sourceLoadIsCurrent(version) || draftSignature() !== signature)
+      throw new Error('Project restore was superseded by a newer workspace change.');
+    if (!editor.commitContent(content, version))
+      throw new Error('Project restore was superseded by a newer source.');
   } catch (error) {
     loaded.forEach(releaseReference);
+    if (content) editor.discardContent(content);
     throw error;
   }
   references.forEach(releaseReference);
@@ -1832,11 +1910,6 @@ async function restoreProject(project: WorkspaceProject) {
   settings.write(project.input);
   prompt.value = project.input.prompt;
   negative.value = project.input.negative_prompt || "";
-  editor.unload();
-  if (project.source) {
-    await editor.load(project.source, project.mask);
-    if (project.regions) await editor.loadRegions(project.regions);
-  }
   $<HTMLSelectElement>("#canvas-zoom").value = "1";
   $<HTMLInputElement>("#outpaint-enabled").checked = !!project.expansion;
   if (project.expansion)
@@ -1889,10 +1962,12 @@ async function restorePendingSubmission() {
   let saved: SavedJob | undefined;
   try {
     saved = await getJob(id);
+    saved = await restoreSeriesJobMetadata(pending.endpoint, pending.id, saved, pending.seriesId);
   } catch {
     toast("The saved job could not be loaded.", true);
   }
-  if (working || submissionGuard.pending?.id !== pending.id) return;
+  if (working || submissionGuard.pending?.id !== pending.id || submissionGuard.pending?.endpoint !== pending.endpoint ||
+      submissionGuard.pending?.seriesId !== pending.seriesId) return;
   manager.current = saved ?? {
     id,
     runpodId: pending.id,
@@ -1900,6 +1975,7 @@ async function restorePendingSubmission() {
     created: pending.created,
     status: "IN_QUEUE",
     input: { ...DEFAULTS },
+    metadataKnown: false,
   };
   if (saved && finishedJob(saved) && !saved.storageError &&
       (saved.status !== "COMPLETED" || !!saved.results?.length))
@@ -1912,9 +1988,9 @@ async function initialize() {
     const response = await fetch("/config.json", { cache: "no-store" });
     const config = await response.json();
     connections.configure(config);
-    const configuredProfile = normalizeProfile(config.models?.base) ?? normalizeProfile(config);
+    const configuredProfile = runtimeProfile(config.models?.base) ?? runtimeProfile(config);
     if (configuredProfile) modelProfiles.base = configuredProfile;
-    const turboProfile = normalizeProfile(config.models?.turbo);
+    const turboProfile = runtimeProfile(config.models?.turbo);
     if (turboProfile) modelProfiles.turbo = turboProfile;
     if (
       Number.isInteger(config.historyLimit) &&

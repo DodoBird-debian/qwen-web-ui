@@ -161,11 +161,17 @@ test("a corrupt image does not discard later valid images in the same response",
   await page.locator("#image-count").selectOption("3");
   await page.locator("#generate").click();
   await expect(page.locator(".result-seed")).toHaveText(["Seed 41", "Seed 43"]);
-  await expect(page.locator(".delivery-notice")).toContainText("Returned 2 of 3");
-  await expect(page.locator(".delivery-notice")).toContainText("Image 2");
+  await expect(page.locator(".response-recovery")).toContainText("Image 2");
+  const capture = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download captured response 1', exact: true }).click();
+  const stream = await (await capture).createReadStream(), chunks: Buffer[] = [];
+  for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
+  const received = JSON.parse(Buffer.concat(chunks).toString());
+  expect(received.output.images[1]).toMatchObject({ seed: 42, width: 512, image_base64: png });
   await page.reload();
   await page.locator('[data-history-job="mixed"]').click();
   await expect(page.locator(".result-seed")).toHaveText(["Seed 41", "Seed 43"]);
+  await expect(page.locator(".response-recovery")).toContainText("Image 2");
   expect(submissions).toBe(1);
 });
 

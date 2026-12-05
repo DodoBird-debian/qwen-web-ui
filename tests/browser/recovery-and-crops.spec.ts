@@ -174,8 +174,9 @@ test("reopens 4 + 4 + 2 across reload and follows the accepted job before offeri
   await expect(page.locator("#run-progress")).toContainText("8 / 10");
   expect(checks).toContain("batch-2");
   expect(posts).toHaveLength(2);
-  page.once("dialog", dialog => dialog.dismiss());
+  const dismissed = page.waitForEvent('dialog').then(dialog => dialog.dismiss());
   await page.getByRole("button", { name: "Continue missing images" }).click();
+  await dismissed;
   expect(posts).toHaveLength(2);
   page.once("dialog", async dialog => {
     expect(dialog.message()).toContain("1 new RunPod job");
@@ -252,13 +253,12 @@ test("two restored tabs cannot both send the same pending cells, and failure ret
   await open(other);
   await expect(page.locator("#series-continue:visible")).toBeEnabled();
   await expect(other.locator("#series-continue:visible")).toBeEnabled();
-  const confirmContinue = (target: Page) => target.locator("#series-continue").evaluate((control: HTMLButtonElement) => {
-    const confirm = window.confirm;
-    let prompted = false;
-    window.confirm = () => { prompted = true; return true; };
-    try { control.click(); } finally { window.confirm = confirm; }
-    return prompted;
-  });
+  const confirmContinue = async (target: Page) => {
+    const confirmation = target.waitForEvent('dialog').then(dialog => dialog.accept());
+    await target.locator('#series-continue').click();
+    await confirmation;
+    return true;
+  };
   expect(await confirmContinue(page)).toBe(true);
   await expect(page.locator("#run-progress")).toContainText("stopped · 1 / 5");
   expect(await confirmContinue(other)).toBe(true);

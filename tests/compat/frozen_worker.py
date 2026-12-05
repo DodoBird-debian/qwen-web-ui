@@ -6,14 +6,20 @@ import logging
 import random
 import re
 import sys
+from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
-import handler
+
+# Stdout is reserved for announcing the fixture's listening port.
+with redirect_stdout(sys.stderr):
+    import handler
 from qwen_worker.config import Settings
 from qwen_worker.memory import GIB
 from qwen_worker.service import ImageService
+from qwen_worker.images import encode_image
 
 sys.path.insert(0, 'tests')
 from test_fail_closed import fake_pipe, RequestPreflight
@@ -36,11 +42,20 @@ def pixels(prompt, width, height, generator, **kwargs):
             images.append(image)
     return SimpleNamespace(images=images)
 
-handler._service = ImageService(pixels, lambda seed: seed, Settings(),
+base_settings = Settings(model_id="Qwen/Qwen-Image-2.1",
+                         model_revision="790c92633540aa0cb11d9abf19eb46d861714758")
+handler._service = ImageService(pixels, lambda seed: seed, base_settings,
                                 memory_budget=lambda: 78 * GIB,
                                 preflight=RequestPreflight(fake_pipe()))
 jobs = {}
 seen = []
+
+def fail_one_encoding(image, output_format, quality, seed, **options):
+    if seed == 81:
+        raise OSError("Fixture could not encode seed 81")
+    return encode_image(image, output_format, quality, seed, **options)
+
+
 class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def answer(self, value, code=200):
@@ -57,13 +72,24 @@ class Fixture(BaseHTTPRequestHandler):
             return self.answer({'error': 'fixture route'}, 404)
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         job_id = 'frozen-' + str(len(jobs) + 1)
-        result = handler.handler({'id': job_id, 'input': data['input']})
         inputs = data['input']
+        job = {'id': job_id, 'input': inputs}
+        if inputs['prompt'] == 'Partial delivery fixture':
+            with patch("qwen_worker.service.encode_image", side_effect=fail_one_encoding):
+                result = handler.handler(job)
+        else:
+            result = handler.handler(job)
         seen.append({
             **{key: val for key,val in inputs.items() if key != 'images'},
             'images': len(inputs.get('images', [])),
             'allowed_keys': sorted(inputs),
             'seeds': [str(item['seed']) for item in result.get('images', [])],
+            'output': [{k: item[k] for k in ('width', 'height', 'mime_type')}
+                       for item in result.get('images', [])],
+            'response_bytes': len(json.dumps(result).encode()),
+            'model': result.get('model'),
+            'revision': result.get('revision'),
+            'parameters': result.get('parameters'),
             'error': result.get('error'),
         })
         output = ({'status':'FAILED','error': result['error']} if 'error' in result

@@ -47,6 +47,7 @@ export function openExport(source: Blob, name: string) {
   function invalidate() {
     prepared = undefined;
     save.disabled = true;
+    preview.disabled = false;
     status.textContent = "Preparing preview…";
     image.hidden = true;
     image.removeAttribute("src");

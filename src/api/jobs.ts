@@ -1,5 +1,10 @@
 import { inspectImage } from "../references/images";
-import { RunpodHttpError } from "./runpod";
+import type { SeedDelivery } from "./delivery";
+import { inspectOutputIdentity } from './output-identity';
+import { hasKnownRequest } from './request-metadata';
+import { captureProtocolResponse, captureReceivedResponse, quarantineSavedDuplicates } from './response-capture';
+import { hasAllDeliveredImages, hasAllReceivedImages } from "../storage/job-summary";
+import { RunpodHttpError, SubmissionNotSent } from "./runpod";
 import { SubmissionGuard } from "../generation/submission-guard";
 import type { Input } from "./contract";
 import { RunpodClient, poll, workerOutput } from "./runpod";
@@ -18,6 +23,14 @@ export interface ResultImage {
   recoveryHash?: string;
 }
 export interface SavedJob {
+  /** False for an ID-only receipt; DEFAULTS must never stand in for its submitted request. */
+  metadataKnown?: boolean;
+  protocolError?: string;
+  receivedResponses?: { id: string; blob: Blob }[];
+  deliverySeeds?: SeedDelivery[];
+  /** Remote delivery identity survives local decoder errors and provider expiry. */
+  remoteStatus?: string;
+  returnedSeeds?: string[];
   id: string;
   runpodId: string;
   endpoint: string;
@@ -95,6 +108,20 @@ export interface JobHooks {
   update: (job: SavedJob) => void;
   storageError: (message: string) => void;
 }
+
+function recoveredWarning(record: SavedJob): string | undefined {
+  const warnings: string[] = record.outputMeta
+    ? (Array.isArray(record.outputMeta.delivery?.warnings)
+      ? record.outputMeta.delivery.warnings.filter((text: unknown) => typeof text === 'string').slice(0, 8) : [])
+    : record.warning ? [record.warning] : [];
+  const received = record.returnedSeeds?.length ?? record.results?.length ?? 0;
+  const count = `Returned ${received} of ${record.input.num_images}`;
+  if (hasKnownRequest(record) && received < record.input.num_images &&
+      !warnings.some(warning => warning.startsWith(count + ' ')))
+    warnings.unshift(`${count} requested images. Missing images were not automatically retried.`);
+  return warnings.map(text => text.slice(0, 1000)).join(' ') || undefined;
+}
+
 export class JobManager {
   private abort?: AbortController;
   private cancelling = new Set<string>();
@@ -137,8 +164,19 @@ export class JobManager {
     inpaint?: InpaintSnapshot,
     model?: ModelVariant,
     seriesId?: string,
+    beforeSubmit?: () => Promise<void>,
   ): Promise<SavedJob> {
     await this.guard.beginSubmission(endpoint, seriesId);
+    if (beforeSubmit) {
+      try {
+        await beforeSubmit();
+      } catch (error) {
+        // No HTTP request has started. Only release this newly acquired guard;
+        // acknowledgement refuses to discard an accepted provider job ID.
+        await this.guard.acknowledgeSubmission();
+        throw new SubmissionNotSent(error instanceof Error ? error.message : String(error));
+      }
+    }
     this.current = undefined;
     let response;
     try {
@@ -154,6 +192,7 @@ export class JobManager {
       runpodId: response.id,
       endpoint,
       model,
+      metadataKnown: true,
       status: response.status || "IN_QUEUE",
       created: Date.now(),
       input: prepared.input,
@@ -166,13 +205,37 @@ export class JobManager {
     await this.follow(client, record);
     return record;
   }
-  async follow(client: RunpodClient, record: SavedJob): Promise<void> {
+  async follow(client: RunpodClient, record: SavedJob, mode: 'resume' | 'local' | 'remote' = 'resume'): Promise<void> {
+    const refresh = mode === 'remote';
     if (this.polling) throw new Error("A job is already being followed.");
     const pending = this.guard.pending;
     if (pending && (pending.endpoint !== record.endpoint || (pending.id && pending.id !== record.runpodId)))
       throw new Error("Resume the unresolved RunPod job first.");
-    if (record.status === "COMPLETED" && !record.decodeFailures && record.results?.length && record.results.length >= record.input.num_images) {
+    await quarantineSavedDuplicates(record);
+    if (record.protocolError) {
+      this.current = record; record.status = 'WORKER_ERROR'; record.error = record.protocolError;
+      if (await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
+      this.hooks.update(record);
+      return;
+    }
+    if (!record.remoteStatus && (record.status === 'COMPLETED' || record.returnedSeeds?.length || record.deliverySeeds?.some(row => row.returned)))
+      record.remoteStatus = 'COMPLETED';
+    const needsComposite = record.inpaint && this.process && record.results?.some(image => !image.composite);
+    const compositeSaved = async () => {
+      let failed = false;
+      if (record.inpaint && this.process) for (const image of record.results ?? []) {
+        if (image.composite) continue;
+        try { image.composite = await this.process(record.inpaint, image.blob); }
+        catch { failed = true; record.error = 'Local composite failed. Raw output is available.'; }
+      }
+      return failed;
+    };
+    if (!refresh && record.remoteStatus === "COMPLETED" && !record.decodeFailures && record.results?.length && hasAllDeliveredImages(record) && !needsComposite) {
+      const needsSave = record.status !== 'COMPLETED' || record.storageError;
+      if (record.status === 'EXPIRED') record.error = undefined;
+      record.status = 'COMPLETED';
       this.current = record;
+      if (!needsSave || await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
       this.hooks.update(record);
       return;
     }
@@ -184,15 +247,25 @@ export class JobManager {
     this.polling = true;
     this.hooks.update(record);
     try {
+      if (!refresh && record.remoteStatus === 'COMPLETED' && !record.decodeFailures && hasAllDeliveredImages(record) && needsComposite) {
+        const failed = await compositeSaved();
+        record.status = 'COMPLETED';
+        if (!failed && record.error?.startsWith('Local composite failed')) record.error = undefined;
+        if (await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
+        this.hooks.update(record);
+        return;
+      }
       if (record.pendingResults?.length) {
         const remaining: ResultImage[] = [];
         const results = record.results ?? [];
+        let compositeFailed = false;
         for (const image of record.pendingResults) {
+          if (results.some(result => result.seed === image.seed)) continue;
           try {
             await validateResultImage(image);
             if (record.inpaint && this.process) {
               try { image.composite = await this.process(record.inpaint, image.blob); }
-              catch { record.error = "Local composite failed. Raw output is available."; }
+              catch { compositeFailed = true; record.error = "Local composite failed. Raw output is available."; }
             }
             if (!results.some(result => result.seed === image.seed)) results.push(image);
           } catch {
@@ -200,17 +273,34 @@ export class JobManager {
           }
         }
         record.results = results;
-        record.pendingResults = remaining;
-        record.decodeFailures = remaining.length > 0;
-        if (!remaining.length && results.length >= record.input.num_images) {
+        compositeFailed = await compositeSaved() || compositeFailed;
+        const validatedSeeds = new Set(results.map(image => image.seed));
+        record.pendingResults = remaining.filter(image => !validatedSeeds.has(image.seed));
+        record.decodeFailures = record.pendingResults.length > 0 || !hasAllDeliveredImages(record);
+        if (!refresh && !record.decodeFailures) {
           record.status = "COMPLETED";
-          record.error = undefined;
-          record.warning = undefined;
+          if (!compositeFailed) record.error = undefined;
+          record.warning = recoveredWarning(record);
           if (await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
           this.hooks.update(record);
           return;
         }
-        await this.persist(record);
+        if (!refresh && record.pendingResults.length && hasAllReceivedImages(record)) {
+          record.status = record.results.length ? 'COMPLETED' : 'WORKER_ERROR';
+          record.error ||= 'Received images could not be decoded. Download the received bytes or retry locally.';
+          if (await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
+          this.hooks.update(record);
+          return;
+        }
+        if (mode !== 'local') await this.persist(record);
+      }
+      if (mode === 'local') {
+        record.status = record.results?.length ? 'COMPLETED' : 'WORKER_ERROR';
+        record.decodeFailures = true;
+        record.error ||= 'Some received bytes are unavailable locally. Retrieve the accepted job or download the preserved images.';
+        if (await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
+        this.hooks.update(record);
+        return;
       }
       const result = await poll(
         client,
@@ -223,37 +313,40 @@ export class JobManager {
         },
         abort.signal,
       );
+      record.remoteStatus = result.status;
       if (result.status === "COMPLETED") {
         try {
           const output = workerOutput(result);
+          const identity = inspectOutputIdentity(output, record);
+          record.deliverySeeds = identity.issues.length ? undefined : identity.delivery;
+          if (identity.issues.length) captureProtocolResponse(record, output, identity.issues);
           const previousResults = record.results || [];
           record.results = [...previousResults];
-          if (
-            output.images.length > record.input.num_images &&
-            record.input.prompt
-          )
-            throw new Error("Worker returned an unexpected image count.");
-          if (output.images.length > 4)
-            throw new Error("Worker returned too many images.");
+          record.returnedSeeds = [...new Set(identity.seeds.filter((seed): seed is string => seed !== undefined))];
+          record.outputMeta = Object.fromEntries(Object.entries(output).filter(([name]) => name !== 'images'));
           const warnings: string[] = [];
           const invalid: string[] = [];
+          const malformed: string[] = [];
           const pendingResults = new Map((record.pendingResults || []).map(image => [image.seed, image]));
           if (Array.isArray(output.delivery?.warnings))
             warnings.push(...output.delivery.warnings.filter((text: unknown) => typeof text === "string").slice(0, 8));
-          for (const [index, image] of output.images.entries()) {
+          for (const [index, image] of output.images.slice(0, 4).entries()) {
+            const seed = identity.seeds[index];
+            if (!seed || identity.duplicates.has(seed) || (identity.expected && !identity.expected.has(seed))) continue;
             let entry: ResultImage;
             try {
               entry = await readResultImage(image, `${record.id}:${index}`);
             } catch (error) {
               if (error instanceof ResultDecodeError) pendingResults.set(error.image.seed, error.image);
+              else malformed.push(`Image ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
               invalid.push(`Image ${index + 1}: ${error instanceof Error ? error.message : String(error)}`);
               continue;
             }
             pendingResults.delete(entry.seed);
             // Preserve raw results even if local compositing fails.
-            const prior = previousResults.findIndex(result => result.seed === entry.seed);
-            if (prior >= 0) record.results[prior] = entry;
-            else record.results.push(entry);
+            const prior = record.results.find(result => result.seed === entry.seed);
+            if (prior) continue; // Keep the existing verified candidate for this job/seed.
+            record.results.push(entry);
             if (record.inpaint && this.process) {
               try {
                 entry.composite = await this.process(record.inpaint, entry.blob);
@@ -263,17 +356,19 @@ export class JobManager {
             }
           }
           record.pendingResults = [...pendingResults.values()];
+          // Header/schema/base64 failures happen before a pending Blob can own
+          // the bytes. Retain the bounded response rather than dropping them.
+          if (malformed.length && !record.protocolError) captureReceivedResponse(record, output);
           record.decodeFailures = invalid.length > 0 || record.pendingResults.length > 0;
-          if (!record.results.length) throw new Error(invalid.join(" "));
+          if (!record.results.length && !record.protocolError) throw new Error(invalid.join(" "));
           if (invalid.length) warnings.unshift(...invalid);
-          const count = `Returned ${record.results.length} of ${record.input.num_images}`;
-          if (record.input.prompt && record.results.length < record.input.num_images &&
+          const received = record.returnedSeeds?.length ?? record.results.length;
+          const count = `Returned ${received} of ${record.input.num_images}`;
+          if (hasKnownRequest(record) && received < record.input.num_images &&
               !warnings.some((warning) => warning.startsWith(count + " ")))
             warnings.unshift(`${count} requested images. Missing images were not automatically retried.`);
           record.warning = warnings.map((text) => text.slice(0, 1000)).join(" ") || undefined;
-          record.outputMeta = Object.fromEntries(
-            Object.entries(output).filter(([name]) => name !== "images"),
-          );
+          if (record.protocolError) { record.status = 'WORKER_ERROR'; record.error = record.protocolError; }
         } catch (error) {
           record.status = "WORKER_ERROR";
           record.error = error instanceof Error ? error.message : String(error);
@@ -287,6 +382,15 @@ export class JobManager {
       this.hooks.update(record);
     } catch (error) {
       if (error instanceof RunpodHttpError && error.status === 404) {
+        if (record.remoteStatus === 'COMPLETED' && (record.results?.length || record.pendingResults?.length)) {
+          record.status = record.results?.length ? 'COMPLETED' : 'WORKER_ERROR';
+          record.decodeFailures = true;
+          record.warning = [recoveredWarning(record),
+            'The remote result has expired. Keep the captured images; additional returned data cannot be fetched.'].filter(Boolean).join(' ');
+          if (await this.persist(record)) await this.guard.finishSubmission(record.endpoint, record.runpodId);
+          this.hooks.update(record);
+          return;
+        }
         record.status = "EXPIRED";
         record.error =
           "RunPod no longer has this job. Its results may have expired.";

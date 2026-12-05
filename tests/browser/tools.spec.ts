@@ -363,9 +363,11 @@ test("parameter grid labels nine fixed-seed results and submits distinct legal r
   await page
     .getByRole("button", { name: "Contact sheet", exact: true })
     .click();
+  await page.locator('.contact-sheet-dialog').getByRole('button', { name: 'Download PNG', exact: true }).click();
   expect((await filePromise).suggestedFilename()).toBe(
     "qwen-contact-sheet.png",
   );
+  await page.locator('.contact-sheet-dialog').getByRole('button', { name: 'Close', exact: true }).click();
   await page.screenshot({
     path: "test-results/comparison-grid.png",
     fullPage: true,

@@ -49,6 +49,7 @@ export class GenerationActivity {
   update(submitting: boolean, record: SavedJob | undefined, polling: boolean, pending: boolean,
     seriesActive = false, seriesStopping = false) {
     const terminal = record && finishedJob(record);
+    const decodePending = !!record?.pendingResults?.length && !record.protocolError;
     const active = seriesActive || submitting || (!!record && !terminal) || pending;
     this.root.hidden = !active && !record;
     this.root.classList.toggle("active", active);
@@ -59,8 +60,8 @@ export class GenerationActivity {
       seriesActive ? "Cancel current request" : "Stop generation";
     this.finish.hidden = !seriesActive;
     this.finish.disabled = seriesStopping;
-    this.resume.hidden = submitting || !record || (!!terminal && !record.storageError) || polling;
-    this.resume.textContent = record?.storageError ? "Retry saving result" : "Check server status";
+    this.resume.hidden = submitting || !record || (!!terminal && !record.storageError && !decodePending) || polling;
+    this.resume.textContent = record?.storageError ? "Retry saving result" : decodePending ? 'Retry decoding received images' : "Check server status";
     this.pause.hidden = submitting || !record || !!terminal || !polling;
     this.pause.disabled = !!record?.cancelRequested;
     this.started = submitting ? Date.now() : record?.created || Date.now();
@@ -82,6 +83,9 @@ export class GenerationActivity {
     } else if (seriesActive && !record && !pending) {
       heading = seriesStopping ? "Finishing current request" : "Preparing the next request";
       message = "";
+    } else if (terminal && decodePending) {
+      heading = 'Received images need decoding';
+      message = `Job ${record!.runpodId} · received bytes are kept locally. Retry decoding or download them from the result cards.`;
     } else if (!terminal && record?.cancelRequested) {
       heading = "Stopping · waiting for RunPod confirmation";
       message = record.cancelError

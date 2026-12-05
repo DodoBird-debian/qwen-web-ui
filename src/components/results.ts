@@ -1,17 +1,21 @@
 import { button, download, node, toast } from "../lib/dom";
 import { json } from "../api/json";
 import { nextSeed } from "../api/contract";
+import { missingImageMessage, missingImageStatus } from "../api/delivery";
 import type { ResultImage, SavedJob } from "../api/jobs";
 import type { InspectItem } from "../inspection/viewer";
+import { hasKnownRequest } from '../api/request-metadata';
 type ImageVariant = "raw" | "composite";
 export interface ResultActions {
   reference: (image: ResultImage) => Promise<void>;
   inpaint: (image: ResultImage, variant: ImageVariant) => Promise<void>;
   reuse: (job: SavedJob, seed?: string) => Promise<void>;
+  recover?: (job: SavedJob, refresh?: boolean) => Promise<void>;
 }
 export interface CollectionCell {
   id: string;
   label: string;
+  seed?: string;
   status: string;
   job?: SavedJob;
   result?: ResultImage;
@@ -22,7 +26,7 @@ export class ResultsPanel {
     string,
     { key: unknown[]; card: HTMLElement; urls: string[] }
   >();
-  private inspect: InspectItem[] = [];
+  private inspect: (InspectItem & { cellId: string })[] = [];
   private syncCount = () => {};
   private selected = new Set<string>();
   private collectionId = "";
@@ -35,15 +39,30 @@ export class ResultsPanel {
     for (let i = cells.length; i < job.input.num_images; i++)
       cells.push({ id: `${job.id}:omitted-${i}`, label: `Not returned ${i + 1}`,
                    status: "omitted", job, error: "This image was not returned. It was not automatically retried." });
-    if (job.input.prompt && /^\d+$/.test(job.input.seed) &&
+    if (hasKnownRequest(job) && /^\d+$/.test(job.input.seed) &&
         Number.isInteger(job.input.num_images) && job.input.num_images >= 1 && job.input.num_images <= 4) {
       const seeds = Array.from({ length: job.input.num_images }, (_, i) => nextSeed(job.input.seed, i));
       const received = new Map(cells.filter((cell) => cell.result).map((cell) => [cell.result!.seed, cell]));
       if (received.size === job.results?.length && [...received.keys()].every((seed) => seeds.includes(seed)))
         cells = seeds.map((seed, i) => received.has(seed)
           ? { ...received.get(seed)!, label: `Image ${i + 1}` }
-          : { id: `${job.id}:omitted-${i}`, label: `Image ${i + 1} · Seed ${seed}`,
-              status: "omitted", job, error: "This image was not returned. It was not automatically retried." });
+          : { id: `${job.id}:omitted-${i}`, label: `Image ${i + 1} · Seed ${seed}`, seed,
+              status: missingImageStatus(job, seed), job, error: missingImageMessage(job, seed) });
+    }
+    if (job.deliverySeeds?.length && !job.protocolError && new Set(job.results?.map(image => image.seed)).size === (job.results?.length ?? 0)) {
+      cells = job.deliverySeeds.map((entry, index) => {
+        const result = job.results?.find(image => image.seed === entry.seed);
+        return { id: `${job.id}:seed:${entry.seed}`, label: `Image ${index+1} · Seed ${entry.seed}`, seed: entry.seed,
+          status: result ? "completed" : missingImageStatus(job, entry.seed), job, result,
+          error: result ? undefined : missingImageMessage(job, entry.seed) };
+      });
+    }
+    for (const seed of new Set([...(job.returnedSeeds ?? []), ...(job.pendingResults?.map(image => image.seed) ?? [])])) {
+      if (cells.some(cell => cell.seed === seed || cell.result?.seed === seed)) continue;
+      const cell: CollectionCell = { id: `${job.id}:received:${seed}`, label: `Received image · Seed ${seed}`, seed,
+        status: missingImageStatus(job, seed), job, error: missingImageMessage(job, seed) };
+      const placeholder = cells.findIndex(existing => !existing.result && !existing.seed);
+      if (placeholder < 0) cells.push(cell); else cells[placeholder] = cell;
     }
     this.showCollection(
       job.id,
@@ -73,6 +92,7 @@ export class ResultsPanel {
     this.root.style.setProperty("--grid-columns", String(columns || 2));
     const available = cells.filter((c) => c.result && c.job);
     this.inspect = available.map((c) => ({
+      cellId: c.id,
       result: c.result!,
       job: c.job!,
       label: c.label,
@@ -82,7 +102,9 @@ export class ResultsPanel {
       node(
         "strong",
         "",
-        `${available.length} / ${cells.length} images received`,
+        cells.some(cell => cell.job?.protocolError)
+          ? `${available.length} verified images · captured response needs inspection`
+          : `${available.length} / ${cells.length} images received`,
       ),
     );
     const count = node("span", "subtle");
@@ -173,28 +195,35 @@ export class ResultsPanel {
         download(archive, "qwen-results.zip");
       }),
       button("Contact sheet", async () => {
-        const all = cells.filter((c) => this.selected.has(c.id)).map((c) => ({
+        const all = cells.map((c, index) => ({
           blob: c.result ? exportBlob(c) : undefined,
-          label: `${c.label}${c.result ? "" : ` · ${c.status}`}`,
+          label: `${c.result ? `Seed ${c.result.seed}` : c.status} · #${index + 1} · ${c.label}${c.job ? ` · job ${c.job.runpodId}` : ''}`,
+          selected: this.selected.has(c.id),
         }));
-        if (!all.length) throw new Error("Select at least one cell.");
-        const { contactSheet } = await import("../export/contact-sheet");
-        download(
-          await contactSheet(
-            all,
-            Math.min(10, columns || Math.ceil(Math.sqrt(all.length))),
-          ),
-          "qwen-contact-sheet.png",
-        );
+        if (!all.some(item => item.selected)) throw new Error("Select at least one cell.");
+        const { openContactSheet } = await import("../export/contact-dialog");
+        openContactSheet(all, Math.min(10, columns || Math.ceil(Math.sqrt(all.length))), !!columns);
       }),
     );
     content.append(toolbar);
+    if (cells.some(cell => cell.job && !hasKnownRequest(cell.job)))
+      content.append(node('p', 'notice', 'Original request metadata is unknown. Received bytes are preserved; request defaults are not evidence of the submitted settings.'));
     for (const warning of new Set(cells.map((cell) => cell.job?.warning).filter(Boolean))) {
       const notice = node("p", "notice delivery-notice", warning);
       notice.setAttribute("role", "status");
       content.append(notice);
     }
+    for (const job of new Map(cells.filter(cell => cell.job?.protocolError || cell.job?.receivedResponses?.length)
+      .map(cell => [cell.job!.id, cell.job!])).values()) {
+      const recovery = node('section', 'response-recovery notice');
+      recovery.setAttribute('role', 'alert');
+      recovery.append(node('p', '', job.protocolError || job.warning || 'An earlier received response is retained for inspection.'));
+      (job.receivedResponses ?? []).forEach((response, index) => recovery.append(button(
+        `Download captured response ${index + 1}`, () => download(response.blob, `received-${job.runpodId}-${index + 1}.json`))));
+      content.append(recovery);
+    }
     for (const c of cells) {
+      const pending = c.seed ? c.job?.pendingResults?.filter(image => image.seed === c.seed) ?? [] : [];
       const key = [
         c.status,
         c.label,
@@ -203,9 +232,13 @@ export class ResultsPanel {
         c.job?.error,
         c.result?.blob,
         c.result?.composite,
+        !!actions.recover && !c.job?.protocolError && (!c.result
+          ? !!pending.length || c.status === 'unavailable'
+          : !!c.job?.inpaint && !c.result.composite),
+        ...pending.map(image => image.blob),
       ];
       const old = this.cards.get(c.id);
-      if (old && key.every((v, i) => v === old.key[i])) {
+      if (old && key.length === old.key.length && key.every((v, i) => v === old.key[i])) {
         old.card.querySelector<HTMLInputElement>(".result-select")!.checked =
           this.selected.has(c.id);
         content.append(old.card);
@@ -234,13 +267,25 @@ export class ResultsPanel {
             ? "Local composite"
             : c.result
               ? "Generated image"
-              : c.status,
+              : c.status === 'recoverable' ? 'Received image' : c.status,
         ),
         select,
       );
       card.append(header, node("p", "result-label", c.label));
       if (!c.result || !c.job) {
         card.append(node("p", "notice", c.error || c.status));
+        if (c.job && !c.job.protocolError && actions.recover && (pending.length || c.status === 'unavailable'))
+          card.append(button(pending.length ? 'Retry image recovery' :
+            c.job.deliverySeeds?.some(row => row.seed === c.seed && row.reason === 'recovery_unavailable')
+              ? 'Check original job after repair' : 'Retrieve received image',
+            () => actions.recover!(c.job!, !pending.length)));
+        if (c.job && !c.job.protocolError && actions.recover && pending.length)
+          card.append(button('Retrieve accepted job again', () => actions.recover!(c.job!, true), 'text-button'));
+        pending.forEach((image, index) => {
+          const extension = ({ 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/webp': 'webp' } as Record<string, string>)[image.mime] || 'bin';
+          card.append(button(pending.length === 1 ? 'Download received bytes' : `Download received bytes (${index + 1})`,
+            () => download(image.blob, `received-${image.seed}-${index + 1}.${extension}`), 'text-button'));
+        });
         if (c.job)
           card.append(
             button(
@@ -253,11 +298,21 @@ export class ResultsPanel {
         continue;
       }
       const r = c.result,
-        job = c.job,
-        viewerIndex = available.findIndex((a) => a.id === c.id);
+        job = c.job;
+      if (job.inpaint && !job.protocolError && !r.composite && actions.recover)
+        card.append(button('Retry local composite', () => actions.recover!(job)));
       const open = async (v: "raw" | "composite") => {
+        if (this.collectionId !== id) return;
+        // Cached cards can move when an earlier pending image is recovered.
+        // Resolve identity now, then keep the list and index together across
+        // the viewer import, even if the displayed collection changes meanwhile.
+        const items = this.inspect.map(item => ({ ...item,
+          result: { ...item.result }, job: { ...item.job } }));
+        const index = items.findIndex(item => item.cellId === c.id && item.job.id === job.id &&
+          item.result.blob === r.blob && item.result.composite === r.composite);
+        if (index < 0) return;
         const { openViewer } = await import("../inspection/viewer");
-        openViewer(this.inspect, viewerIndex, v);
+        openViewer(items, index, v);
       };
       const pair = node("div", r.composite ? "result-pair has-composite" : "result-pair");
       const preview = (blob: Blob, variant: "raw" | "composite") => {

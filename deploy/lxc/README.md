@@ -1,5 +1,49 @@
 # Native Proxmox LXC deployment
 
+## Recorded deployment and verification
+
+Documentation refreshed **2026-12-05**. The last recorded application activation
+is **2026-12-03**, release `20261203T112019Z-17c54867`, with
+`20261128T212135Z-e9c95dd8` retained for rollback. That deployment passed its guest
+unit/build checks, Nginx validation and HTTP/HTTPS health checks. Recorded browser
+checks verified both 48-GiB model defaults, explicit saved overrides and route
+fixtures with all provider calls blocked. This is dated evidence, not a fresh
+deployment or health query.
+
+The subsequent local validity audit passes **26 deployment-fixture tests**,
+**265 UI unit tests**, **257 browser tests** and the production build. Its final
+mention refinement also passes all 24 mention cases. Those fixtures do not deploy
+a guest. No code/image publication or paid test is triggered by updating these
+instructions. [Verification scope](../../docs/VERIFICATION.md).
+
+## GPU profile preflight
+
+Base `as53m6a03455tj` and Turbo `kvvrwkisxhk8h7` have recorded nominal 48-GiB
+`AMPERE_48` endpoint profiles, independently rechecked on 2026-12-03. Their
+public profile metadata records source, pool and verification date; it is not
+live GPU telemetry. Saved browser overrides retain precedence and are shown next
+to the endpoint default. Check both the served configuration and browser note.
+
+From this repository, validate a saved copy of the served config offline:
+
+```sh
+python3 deploy/lxc/check-profile.py served-config.json --endpoint as53m6a03455tj --gpu-gib 48
+python3 deploy/lxc/check-profile.py served-config.json --endpoint kvvrwkisxhk8h7 --gpu-gib 48
+```
+
+Use `public/config.json` only to check source defaults. Add `--saved-profile
+FILE.json` to check an exported browser profile too. These commands contact no
+provider. Actual allocated SKU/free CUDA memory must be read separately from
+the worker; the 80-GB defaults in the worker's Hub listing/test are different
+from these endpoint selections.
+
+Activation replaces only the recognized old unsourced Base/Turbo
+80-GiB/model/+3 sample profile. Custom endpoint IDs, changed operator values and
+explicit provenance remain intact. A runtime endpoint change cannot inherit the
+previous endpoint's capacity provenance. The legacy Base root profile follows
+the same scoped migration. Editing source does not update a running LXC until
+an explicit deployment succeeds.
+
 ## One-command deployment and updates
 
 For a fresh **Debian 13 LXC running systemd**, use the root-level deploy command.
@@ -98,7 +142,8 @@ in source or placed in command arguments.
 Anyone who can access the configured site can use its default endpoint. Use the
 existing site authentication when sharing it. Automation
 manages `server.conf`, `http.conf` and `runtime.env`; existing `site-auth.conf`
-and non-secret GPU/history preferences are preserved.
+and non-secret GPU/history preferences are preserved except for the recognized
+stale sample-profile migration described above.
 
 Each deployment removes its temporary source and build directory after success or failure.
 Activation is serialized, and successful activation retains the active and immediately

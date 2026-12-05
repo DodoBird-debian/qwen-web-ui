@@ -9,7 +9,18 @@ export function bindMentions(
   let active = areas[0],
     selected = 0,
     replaceStart = 0;
+  const composing = new Set<HTMLTextAreaElement>();
+  type Session = { area: HTMLTextAreaElement; value: string; start: number; end: number; bindings: string };
+  let session: Session | undefined;
+  const bindingKey = () => JSON.stringify(bindings().map(b => [b.id, b.alias, b.role]));
+  function close() { session = undefined; root.hidden = true; }
+  function current(value: Session | undefined): value is Session {
+    return !!value && session === value && !composing.has(value.area) && value.area === active &&
+      value.area.value === value.value && value.area.selectionStart === value.start &&
+      value.area.selectionEnd === value.end && value.bindings === bindingKey();
+  }
   function refresh(force = false) {
+    if (composing.has(active)) { close(); return; }
     const before = active.value.slice(0, active.selectionStart),
       match = before.match(/<(?:image\d*)?$|@([^\s@<>]*)$/);
     const entries = bindings().map((b, i) => ({ ...b, index: i }));
@@ -23,7 +34,10 @@ export function bindMentions(
     );
     root.replaceChildren();
     root.hidden = !filtered.length || (!force && !match);
-    if (root.hidden) return;
+    if (root.hidden) { session = undefined; return; }
+    const owner: Session = { area: active, value: active.value, start: active.selectionStart,
+      end: active.selectionEnd, bindings: bindingKey() };
+    session = owner;
     replaceStart = match
       ? active.selectionStart - match[0].length
       : active.selectionStart;
@@ -32,9 +46,11 @@ export function bindMentions(
       const item = button(
         "",
         () => {
-          active.setSelectionRange(replaceStart, active.selectionEnd);
-          insertAtCaret(active, `<image${b.index + 1}>`);
-          root.hidden = true;
+          if (!current(owner)) { close(); return; }
+          const area = owner.area;
+          area.setSelectionRange(replaceStart, owner.end);
+          close();
+          insertAtCaret(area, `<image${b.index + 1}>`);
         },
         "mention-option",
       );
@@ -54,6 +70,7 @@ export function bindMentions(
         ),
       );
       // Keep textarea caret and selection while picking a mention.
+      item.onpointerdown = (e) => e.preventDefault();
       item.onmousedown = (e) => e.preventDefault();
       root.append(item);
     });
@@ -62,17 +79,27 @@ export function bindMentions(
   root.setAttribute("aria-label", "Reference suggestions");
   for (const area of areas) {
     area.addEventListener("focus", () => {
+      if (active !== area) close();
       active = area;
     });
-    area.addEventListener("input", () => {
+    area.addEventListener('blur', () => { close(); composing.delete(area); });
+    area.addEventListener('compositionstart', () => { composing.add(area); close(); });
+    area.addEventListener('compositionend', () => {
+      composing.delete(area);
+      if (document.activeElement === area) { active = area; selected = 0; refresh(); }
+    });
+    area.addEventListener("input", (event) => {
+      if ((event as InputEvent).isComposing || composing.has(area)) { close(); return; }
       active = area;
       selected = 0;
       refresh();
     });
     area.addEventListener("keydown", (e) => {
+      if (e.isComposing || composing.has(area) || e.keyCode === 229) return;
       if (root.hidden) return;
+      if (session?.area !== area || !current(session)) { close(); return; }
       if (e.key === "Escape") {
-        root.hidden = true;
+        close();
         e.preventDefault();
       } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -100,11 +127,13 @@ export function bindMentions(
           ),
         );
     };
-    area.addEventListener("click", highlight);
+    area.addEventListener("click", () => { active = area; refresh(); highlight(); });
     area.addEventListener("keyup", highlight);
   }
   return {
     open() {
+      if (composing.has(active)) return;
+      active.focus();
       refresh(true);
     },
   };

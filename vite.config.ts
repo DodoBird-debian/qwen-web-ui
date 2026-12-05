@@ -23,12 +23,36 @@ export default defineConfig(({ mode }) => {
     name: "private-runpod-defaults",
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
-        if (request.url?.split("?")[0] !== "/config.json" || !defaults.size) return next();
+        const pathname = request.url?.split("?")[0] || "";
+        if (pathname.startsWith("/api/runpod/")) {
+          const match = /^\/api\/runpod\/([A-Za-z0-9_-]+)\/(run|health|status\/[A-Za-z0-9_-]+|cancel\/[A-Za-z0-9_-]+)$/.exec(pathname);
+          if (!match) {
+            response.statusCode = 404;
+            response.end();
+            return;
+          }
+          const action = match[2];
+          const allowedMethod = action === "run" || action.startsWith("cancel/") ? "POST" : "GET";
+          if (request.method !== allowedMethod) {
+            response.statusCode = 405;
+            response.end();
+            return;
+          }
+          return next();
+        }
+        if (pathname !== "/config.json" || !defaults.size) return next();
         const config = JSON.parse(readFileSync(new URL("./public/config.json", import.meta.url), "utf8"));
         config.models = { ...config.models };
-        for (const [model, connection] of Object.entries(models))
-          config.models[model] = { ...(model === "base" ? config : config.models[model]), ...connection, models: undefined };
-        if (models.base) Object.assign(config, models.base);
+        for (const [model, connection] of Object.entries(models)) {
+          const preset = config.models[model];
+          const matching = preset?.endpointId === connection.endpointId;
+          const profile = matching ? preset : {};
+          config.models[model] = { ...profile, ...connection, models: undefined };
+        }
+        if (models.base) {
+          const { models: unused, ...base } = config.models.base;
+          Object.assign(config, base);
+        }
         response.setHeader("Content-Type", "application/json");
         response.setHeader("Cache-Control", "no-store");
         response.end(JSON.stringify(config));
@@ -43,10 +67,12 @@ export default defineConfig(({ mode }) => {
         rewrite: (path) => path.replace(/^\/api\/runpod/, "/v2"),
         configure(proxy) {
           proxy.on("proxyReq", (request, incoming) => {
-            const endpoint = /^\/(?:api\/runpod|v2)\/([A-Za-z0-9_-]+)\//.exec(incoming.url || "")?.[1];
+            const pathname = (incoming.url || "").split("?")[0];
+            const endpoint = /^\/(?:api\/runpod|v2)\/([A-Za-z0-9_-]+)\/(?:run|health|status\/[A-Za-z0-9_-]+|cancel\/[A-Za-z0-9_-]+)$/.exec(pathname)?.[1];
             const override = incoming.headers["x-runpod-api-key"];
             const key = typeof override === "string" && override ? override : defaults.get(endpoint || "");
             request.removeHeader("Authorization");
+            request.removeHeader("Cookie");
             if (key)
               request.setHeader("Authorization", `Bearer ${key}`);
             request.removeHeader("x-runpod-api-key");

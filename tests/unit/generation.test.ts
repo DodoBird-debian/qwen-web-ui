@@ -26,7 +26,7 @@ function completed(
     input: request.prepared.input,
     results: request.cells.map((c) => ({
       id: c.id,
-      blob: new Blob(),
+      blob: new Blob(["verified fixture pixels"], { type: "image/png" }),
       seed: c.input.seed,
       width: 512,
       height: 512,

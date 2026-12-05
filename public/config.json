@@ -8,9 +8,26 @@
     "turbo": {
       "endpointId": "kvvrwkisxhk8h7",
       "serverAuth": false,
-      "gpuGiB": 80,
+      "gpuGiB": 48,
       "offload": "model",
-      "safetyGiB": 3
+      "safetyGiB": 3,
+      "workerOffload": "model",
+      "gpuPool": "AMPERE_48",
+      "profileSource": "RunPod endpoint configuration",
+      "profileCheckedAt": "2026-12-01T22:18:50.316253+00:00",
+      "profileRevision": "ampere48-20261201"
+    },
+    "base": {
+      "endpointId": "as53m6a03455tj",
+      "serverAuth": false,
+      "gpuGiB": 48,
+      "offload": "model",
+      "safetyGiB": 3,
+      "workerOffload": "model",
+      "gpuPool": "AMPERE_48",
+      "profileSource": "RunPod endpoint configuration",
+      "profileCheckedAt": "2026-12-03T11:15:05.930538+00:00",
+      "profileRevision": "ampere48-base-20261203"
     }
   }
 }
