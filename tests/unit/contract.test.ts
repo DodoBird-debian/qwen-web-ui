@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULTS,
+  effectivePrompt,
   normalizeInput,
   prepare,
   MAX_SEED,
@@ -8,9 +9,10 @@ import {
   nextSeed,
   workerTrim,
 } from "../../src/api/contract";
+import { WorkerError, workerOutput } from "../../src/api/runpod";
 import { json, parseJson } from "../../src/api/json";
 const valid = () => ({ ...DEFAULTS, prompt: "A ceramic fox" });
-describe("frozen request contract", () => {
+describe("worker request contract", () => {
   it.each(["\u0085", "\u001c", "\u001d", "\u001e", "\u001f", " \u0085\n\u001c "])(
     "rejects worker whitespace-only prompts before submission: %j",
     (prompt) => expect(() => prepare({ prompt })).toThrow("prompt"),
@@ -90,5 +92,40 @@ describe("frozen request contract", () => {
     expect(() =>
       prepare({ ...valid(), prompt: "日本語", images: [image + "A"] }),
     ).toThrow("10,000,000");
+  });
+  it("supports backward-compatible API v2 fields and validation", () => {
+    const withSeeds = prepare({ prompt: "x", seeds: ["100", MAX_SEED.toString()] });
+    expect(withSeeds.input.num_images).toBe(2);
+    expect(withSeeds.body).toContain('"seeds":[100,9223372036854775807]');
+    expect(withSeeds.body).not.toContain('"seed":');
+    expect(() => normalizeInput({ prompt: "x", seed: "1", seeds: ["1", "2"] })).toThrow();
+    expect(() => normalizeInput({ prompt: "x", seeds: ["5", "5"] })).toThrow();
+
+    expect(normalizeInput({ prompt: "x", reference_resolution: 768 }).output_resolution).toBe(768);
+    expect(() => normalizeInput({ prompt: "x", reference_resolution: 600 })).toThrow();
+    expect(() => normalizeInput({ prompt: "x", output_resolution: 512, reference_resolution: 1024 })).toThrow();
+
+    expect(normalizeInput({ prompt: "x", true_cfg_scale: 1, negative_prompt: "" }).negative_prompt).toBeUndefined();
+
+    const unwrapped = normalizeInput({ prompt: "cube", transparent: true, transparent_prompt_wrap: false });
+    expect(effectivePrompt(unwrapped)).toBe("cube");
+
+    const autoReq = prepare({ prompt: "edit", images: ["AAAA"], aspect_ratio: "auto", sigmas: [1, 0.5], delivery_policy: "strict", client_request_id: "cid-1" });
+    expect(autoReq.body).toContain('"aspect_ratio":"auto"');
+    expect(autoReq.body).not.toContain('"width":');
+    expect(autoReq.body).toContain('"delivery_policy":"strict"');
+    expect(autoReq.body).toContain('"client_request_id":"cid-1"');
+    expect(() => normalizeInput({ prompt: "t2i", aspect_ratio: "auto" })).toThrow();
+    expect(() => normalizeInput({ prompt: "x", sigmas: [0.5, 0.8] })).toThrow();
+    expect(() => normalizeInput({ prompt: "x", client_request_id: "bad id" })).toThrow();
+
+    try {
+      workerOutput({ id: "j1", status: "COMPLETED", output: { error: "too big", error_code: "SIZE_LIMIT_EXCEEDED", retryable: false, details: { budget_bytes: 8_000_000 } } });
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(WorkerError);
+      expect((error as WorkerError).code).toBe("SIZE_LIMIT_EXCEEDED");
+      expect((error as WorkerError).retryable).toBe(false);
+    }
   });
 });

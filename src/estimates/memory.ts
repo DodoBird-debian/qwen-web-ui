@@ -1,4 +1,4 @@
-import { effectivePrompt, type Input, SOURCE_COMMIT } from "../api/contract";
+import { effectivePrompt, type Input } from "../api/contract";
 import type { Profile } from "./profile";
 export { defaultProfile, type Profile, type Offload } from "./profile";
 
@@ -8,7 +8,6 @@ export const WEIGHTS = {
   transformer: 14230249472,
   vae: 675480808,
 };
-export const ESTIMATOR_SOURCE = SOURCE_COMMIT;
 // Python round uses ties to even; Math.round does not.
 export function roundEven(value: number): number {
   const floor = Math.floor(value),

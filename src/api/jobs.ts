@@ -4,7 +4,7 @@ import { inspectOutputIdentity } from './output-identity';
 import { hasKnownRequest } from './request-metadata';
 import { captureProtocolResponse, captureReceivedResponse, quarantineSavedDuplicates } from './response-capture';
 import { hasAllDeliveredImages, hasAllReceivedImages } from "../storage/job-summary";
-import { RunpodHttpError, SubmissionNotSent } from "./runpod";
+import { RunpodHttpError, SubmissionNotSent, WorkerError } from "./runpod";
 import { SubmissionGuard } from "../generation/submission-guard";
 import type { Input } from "./contract";
 import { RunpodClient, poll, workerOutput } from "./runpod";
@@ -41,6 +41,7 @@ export interface SavedJob {
   results?: ResultImage[];
   outputMeta?: any;
   error?: string;
+  errorCode?: string;
   warning?: string;
   inpaint?: InpaintSnapshot;
   delayTime?: number;
@@ -372,6 +373,7 @@ export class JobManager {
         } catch (error) {
           record.status = "WORKER_ERROR";
           record.error = error instanceof Error ? error.message : String(error);
+          record.errorCode = error instanceof WorkerError ? error.code : undefined;
         }
       } else
         record.error =

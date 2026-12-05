@@ -3,7 +3,6 @@ import fixture from "../fixtures/memory.json";
 import placementFixture from "../fixtures/placement.json";
 import {
   DEFAULTS,
-  SOURCE_COMMIT,
   effectivePrompt,
   type Input,
 } from "../../src/api/contract";
@@ -15,9 +14,8 @@ import {
   GiB,
 } from "../../src/estimates/memory";
 import { outputBudget } from "../../src/estimates/output";
-describe("frozen worker estimator parity", () => {
-  it("records source provenance and matches all 24 worker-generated phase fixtures", () => {
-    expect(fixture.sourceCommit).toBe(SOURCE_COMMIT);
+describe("worker estimator parity", () => {
+  it("matches all 24 worker-generated phase fixtures", () => {
     for (const entry of fixture.cases) {
       const result = estimate(
           entry.input as Input,

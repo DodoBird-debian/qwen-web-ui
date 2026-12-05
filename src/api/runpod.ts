@@ -25,6 +25,16 @@ export class RunpodHttpError extends Error {
     super(message);
   }
 }
+export class WorkerError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+    readonly retryable?: boolean,
+    readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+  }
+}
 export class RunpodClient {
   private endpoint: string;
   private key: string;
@@ -113,7 +123,13 @@ export function workerOutput(job: RunpodJob): any {
     );
   if (job.status !== "COMPLETED")
     throw new Error(`Job ${job.status || "has no status"}.`);
-  if (job.output?.error) throw new Error(String(job.output.error));
+  if (job.output?.error)
+    throw new WorkerError(
+      String(job.output.error),
+      typeof job.output.error_code === "string" ? job.output.error_code : undefined,
+      typeof job.output.retryable === "boolean" ? job.output.retryable : undefined,
+      job.output.details && typeof job.output.details === "object" ? job.output.details : undefined,
+    );
   if (!Array.isArray(job.output?.images) || !job.output.images.length)
     throw new Error("Completed job contains no images.");
   return job.output;

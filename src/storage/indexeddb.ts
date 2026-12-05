@@ -391,23 +391,6 @@ export async function summaries(
     tx.onabort = () => reject(tx.error);
   });
 }
-export async function trimHistory(limit: number): Promise<void> {
-  const jobs = await summaries("jobs");
-  // Never silently evict successful images, partial raw results, or active jobs.
-  const completed = jobs.filter((job) =>
-    [
-      "COMPLETED",
-      "FAILED",
-      "CANCELLED",
-      "TIMED_OUT",
-      "WORKER_ERROR",
-      "EXPIRED",
-    ].includes(job.status || ""),
-  );
-  for (const job of completed.slice(limit))
-    if (!["COMPLETED", "WORKER_ERROR"].includes(job.status || ""))
-      await removeEmptyFailure(job.id);
-}
 export function saveProfile(endpoint: string, profile: unknown): void {
   localStorage.setItem(`qwen-profile:${endpoint}`, JSON.stringify(profile));
 }
