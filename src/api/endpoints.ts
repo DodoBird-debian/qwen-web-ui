@@ -21,7 +21,7 @@ export function endpointId(value: string): string {
 
 export class EndpointConnections {
   private readonly credentials = new Map<string, string>();
-  model: ModelVariant = "base";
+  model: ModelVariant = "turbo";
   readonly presets: Record<ModelVariant, EndpointPreset> = {
     base: { endpointId: "", serverAuth: false },
     turbo: { endpointId: TURBO_ENDPOINT, serverAuth: false },
@@ -41,6 +41,8 @@ export class EndpointConnections {
       };
       this.saved[model] = { endpoint: value.endpointId, key: "" };
     }
+    if (this.presets.turbo.serverAuth) this.model = "turbo";
+    else if (this.presets.base.serverAuth) this.model = "base";
   }
   serverEndpoint(endpoint: string): string {
     return Object.values(this.presets).some(p => p.serverAuth && p.endpointId === endpoint) ? endpoint : "";
@@ -82,7 +84,8 @@ export class EndpointConnections {
         if (typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id))
           this.saved[model] = { endpoint: id, key: "" };
       }
-      if (localStorage.getItem("qwen-model") === "turbo") this.model = "turbo";
+      const savedModel = localStorage.getItem("qwen-model");
+      if (savedModel === "base" || savedModel === "turbo") this.model = savedModel;
     } catch { /* Optional preferences; never restore keys. */ }
   }
 }

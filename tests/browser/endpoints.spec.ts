@@ -6,7 +6,7 @@ async function setup(page: Page) {
     models: { turbo: { endpointId: "turbo-node", serverAuth: true, workerOffload: "model" } },
   } }));
   await page.goto("/");
-  await expect(page.locator("#connection-label")).toHaveText("base-node");
+  await expect(page.locator("#connection-label")).toHaveText("turbo-node");
 }
 async function switchModel(page: Page, model: "base" | "turbo", id?: string, key?: string) {
   await page.locator("#connection-open").click();
@@ -19,6 +19,7 @@ async function switchModel(page: Page, model: "base" | "turbo", id?: string, key
 
 test("model switching locks only Turbo, preserves base steps, imports and grid controls", async ({ page }) => {
   await setup(page);
+  await switchModel(page, "base");
   await page.locator("#steps").fill("40");
   await switchModel(page, "turbo");
   await expect(page.locator("#connection-label")).toHaveText("turbo-node");
