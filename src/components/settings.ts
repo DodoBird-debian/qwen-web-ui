@@ -125,6 +125,13 @@ export class SettingsPanel {
       this.change();
     }
   }
+  setTransparent(enabled: boolean) {
+    const toggle = $<HTMLInputElement>("#transparent", this.root);
+    if (toggle.checked === enabled) return;
+    toggle.checked = enabled;
+    this.sync();
+    this.change();
+  }
   private cfgValue(): number {
     return this.importedCfg ?? Number(this.value("cfg"));
   }

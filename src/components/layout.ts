@@ -49,7 +49,7 @@ export function layout(): string {
         <div class="negative-discovery"><button id="negative-enable" class="text-button">＋ Negative prompt · enable with CFG 2</button><small id="negative-hint">Requires CFG above 1; adds a second transformer pass and changes the memory estimate.</small></div>
         <div id="negative-field" class="negative-field" hidden><label for="negative-prompt">NEGATIVE PROMPT</label><textarea id="negative-prompt" rows="2" placeholder="What should the image avoid?"></textarea></div>
         <p id="validation" class="validation" role="status" aria-live="polite"></p>
-        <p id="composer-run-summary" class="subtle"></p><div class="composer-footer"><div class="prompt-meta"><span id="inline-payload" class="payload-badge">0.00 / 10 MB</span><button id="insert-tag" class="text-button">＋ Image tag</button></div><button id="generate" class="generate-button" aria-describedby="validation" aria-keyshortcuts="Control+Enter Meta+Enter" title="Generate (Ctrl/Cmd+Enter)">Generate image <span>↗</span></button></div>
+        <p id="composer-run-summary" class="subtle"></p><div class="composer-footer"><div class="prompt-meta"><span id="inline-payload" class="payload-badge">0.00 / 10 MB</span><button id="insert-tag" class="text-button">＋ Image tag</button><button id="prompt-presets-open" type="button" class="text-button">✧ Prompts</button></div><button id="generate" class="generate-button" aria-describedby="validation" aria-keyshortcuts="Control+Enter Meta+Enter" title="Generate (Ctrl/Cmd+Enter)">Generate image <span>↗</span></button></div>
       </section>
       <div class="workspace-status"><span id="job-status" role="status">Ready when you are.</span></div>
     </section>

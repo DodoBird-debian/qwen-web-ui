@@ -41,6 +41,7 @@ import { bindProjects, type ReusedInpaint, type WorkspaceProject } from "./compo
 import { bindDraftRecovery } from "./components/draft-recovery";
 import "./styles.css";
 import { layout } from "./components/layout";
+import { openPromptPresetsDialog } from "./components/prompt-presets";
 import { SettingsPanel } from "./components/settings";
 import { renderReferences, renderGuides } from "./components/references";
 import { renderEstimates, bindEstimatorControls } from "./components/estimates";
@@ -437,6 +438,7 @@ window.addEventListener("beforeunload", (e) => {
 function dialog(title: string): HTMLElement {
   $("#content-title").textContent = title;
   const body = $("#content-body");
+  body.className = "";
   body.replaceChildren();
   $<HTMLDialogElement>("#content-dialog").showModal();
   return body;
@@ -1065,6 +1067,15 @@ const mentions = bindMentions(
   referenceBindings,
 );
 $("#insert-tag").addEventListener("click", () => mentions.open());
+$("#prompt-presets-open").addEventListener("click", () =>
+  openPromptPresetsDialog({
+    openDialog: dialog,
+    closeDialog: () => $<HTMLDialogElement>("#content-dialog").close(),
+    prompt,
+    onApplied: scheduleRefresh,
+    onEnableTransparent: () => settings.setTransparent(true),
+  }),
+);
 for (const id of [
   "crop-mask",
   "crop-padding",
