@@ -58,6 +58,7 @@ interface WorkerImage {
   image_base64: string;
   mime_type: string;
   seed: unknown;
+  seed_str?: string;
 }
 
 async function readResultImage(image: WorkerImage | null, id: string): Promise<ResultImage> {
@@ -68,7 +69,7 @@ async function readResultImage(image: WorkerImage | null, id: string): Promise<R
     throw new Error("Result image exceeds the worker limits.");
   if (!["image/png", "image/jpeg", "image/webp"].includes(image.mime_type))
     throw new Error("Unexpected worker image data.");
-  const seed = exactInteger(image.seed, "returned seed");
+  const seed = exactInteger(image.seed_str ?? image.seed, "returned seed");
   const binary = atob(image.image_base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);

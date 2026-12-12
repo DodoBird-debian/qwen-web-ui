@@ -16,7 +16,7 @@ export function parseDelivery(value: unknown): SeedDelivery[] | undefined {
   const seeds = new Set<string>();
   return value.map(row => {
     if (!row || typeof row !== 'object') throw new Error('Invalid image delivery entry.');
-    const seed = exactInteger(row.seed, 'delivery seed');
+    const seed = exactInteger(row.seed_str ?? row.seed, 'delivery seed');
     if (BigInt(seed) < 0n || BigInt(seed) > MAX_SEED || seeds.has(seed)) throw new Error('Invalid or duplicate delivery seed.');
     seeds.add(seed);
     if (['generated', 'returned', 'recovery_saved'].some(key => typeof row[key] !== 'boolean') ||

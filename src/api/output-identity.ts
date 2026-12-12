@@ -9,7 +9,7 @@ export function inspectOutputIdentity(output: any, job: SavedJob) {
   const issues: string[] = [], counts = new Map<string, number>();
   const seeds: (string | undefined)[] = output.images.map((image: any) => {
     try {
-      const seed = exactInteger(image?.seed, 'returned seed');
+      const seed = exactInteger(image?.seed_str ?? image?.seed, 'returned seed');
       if (BigInt(seed) < 0n || BigInt(seed) > MAX_SEED) throw new Error('Returned seed is outside the worker range.');
       counts.set(seed, (counts.get(seed) ?? 0) + 1);
       return seed;
