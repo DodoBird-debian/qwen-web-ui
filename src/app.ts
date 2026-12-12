@@ -864,7 +864,6 @@ function scheduleRefresh() {
   version++;
   ready = undefined;
   $<HTMLButtonElement>("#generate").disabled = true;
-  $("#composer-run-summary").textContent = "";
   drafts?.queue();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
