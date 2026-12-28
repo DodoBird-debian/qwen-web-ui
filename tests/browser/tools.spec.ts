@@ -1,6 +1,7 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { unzipSync, strFromU8 } from "fflate";
+import { openReferenceOptions, openTab, selectEditMode } from "./_ribbon";
 async function image(page: Page, colour = "#204060", alpha = false) {
   return page.evaluate(
     ({ colour, alpha }) => {
@@ -108,6 +109,7 @@ test("session-only default writes no jobs or credentials to browser storage", as
   await page.reload();
   await expect(page.locator("#prompt")).toHaveValue("");
   await expect(page.locator(".result-card")).toHaveCount(0);
+  await openTab(page, "projects");
   await expect(page.locator("#persist-browser")).not.toBeChecked();
 });
 
@@ -123,10 +125,12 @@ test("reference aliases, thumbnail autocomplete, role instructions, and guide of
       mimeType: "image/png",
       buffer: Buffer.from(png, "base64"),
     });
+  await openReferenceOptions(page, 0);
   await page.getByLabel("Reference 1 alias").fill("Main person");
   await page.getByLabel("Reference 1 alias").press("Tab");
-  await page.getByLabel("More actions for reference 1").click();
   await page.getByLabel("Reference 1 role").selectOption("person");
+  await page.locator("#content-dialog [data-close]").click();
+  await expect(page.locator("#content-dialog")).toBeHidden();
   await page.locator("#prompt").fill("Use @Main");
   await expect(page.locator(".mention-option")).toContainText("Main person");
   await page.locator("#prompt").press("Enter");
@@ -134,16 +138,21 @@ test("reference aliases, thumbnail autocomplete, role instructions, and guide of
   await expect(page.locator("[data-reference-uses]")).toContainText(
     "1 prompt uses",
   );
+  await openReferenceOptions(page, 0);
   await page
+    .locator("#content-dialog")
     .getByRole("button", { name: "Insert instruction", exact: true })
     .click();
   expect(await page.locator("#prompt").inputValue()).toContain(
     "Preserve the identity",
   );
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
   await expect(page.locator("#prompt")).toHaveValue(/<image3>/);
+  await openReferenceOptions(page, 0);
   await page.getByLabel("Reference 1 alias").fill("Renamed person");
   await page.getByLabel("Reference 1 alias").press("Tab");
+  await page.locator("#content-dialog [data-close]").click();
+  await expect(page.locator("#content-dialog")).toBeHidden();
   expect(await page.locator("#prompt").inputValue()).toContain("<image3>");
   await page
     .locator("#references")
@@ -161,7 +170,7 @@ test("coloured regions share inpaint and show raw plus composite with outside pi
   const requests = await mocked(page, generated);
   await connect(page);
   await basic(page);
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
   await page
     .locator("#source-upload")
     .setInputFiles({
@@ -216,7 +225,7 @@ test("outpaint preserves source pixels, maps an extension, and inspects both out
   const requests = await mocked(page, generated);
   await connect(page);
   await basic(page);
-  await page.locator("#open-outpaint").click();
+  await selectEditMode(page, "outpaint");
   await page
     .locator("#source-upload")
     .setInputFiles({
@@ -292,7 +301,7 @@ test("20-image series supports both 4 and 1 outputs per request and retains the 
   const requests = await mocked(page, png);
   await connect(page);
   await basic(page);
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("series");
   await expect(page.locator("#run-summary")).toContainText("20 images · 5");
   await expect(page.locator("#generate")).toBeEnabled();
@@ -305,6 +314,7 @@ test("20-image series supports both 4 and 1 outputs per request and retains the 
     100, 104, 108, 112, 116,
   ]);
   await expect(page.locator(".result-seed").last()).toHaveText("Seed 119");
+  await openTab(page, "generation");
   await page.locator("#series-batch").selectOption("1");
   await expect(page.locator("#generate")).toBeEnabled();
   await page.locator("#generate").click();
@@ -336,7 +346,7 @@ test("parameter grid labels nine fixed-seed results and submits distinct legal r
   const requests = await mocked(page, png);
   await connect(page, "base");
   await basic(page);
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("grid");
   await expect(page.locator("#run-summary")).toContainText("9 images · 9");
   await expect(page.locator("#generate")).toBeEnabled();
@@ -405,7 +415,7 @@ test("stop after current prevents the next remote submission", async ({
   });
   await connect(page);
   await basic(page);
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("series");
   await expect(page.locator("#generate")).toBeEnabled();
   await page.locator("#generate").click();

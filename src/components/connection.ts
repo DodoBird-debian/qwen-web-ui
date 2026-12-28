@@ -78,6 +78,8 @@ export function bindConnection(context: ConnectionContext) {
       }
       $("#connection-label").textContent = endpoint;
       $("#connection-label").title = MODEL_LABELS[selected];
+      const modelName = document.querySelector("#connection-model-name");
+      if (modelName) modelName.textContent = MODEL_LABELS[selected];
       $("#connection-dot").classList.add("connected");
       $<HTMLInputElement>("#api-key").value = "";
       $<HTMLDialogElement>("#connection-dialog").close();

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { openReferenceOptions, selectEditMode } from "./_ribbon";
 
 async function syntheticPng(page: Page, colour = "#204060"): Promise<Buffer> {
   const base64 = await page.evaluate((fill) => {
@@ -14,7 +15,7 @@ async function syntheticPng(page: Page, colour = "#204060"): Promise<Buffer> {
 
 async function enterPaintAnAreaWithSource(page: Page, colour = "#204060") {
   const png = await syntheticPng(page, colour);
-  await page.locator('[data-mode="inpaint"]').click();
+  await selectEditMode(page, "inpaint");
   await page.locator("#source-upload").setInputFiles({
     name: "source.png",
     mimeType: "image/png",
@@ -110,13 +111,16 @@ test("region and reference reorder buttons expose accessible names and titles", 
   ]);
   await expect(page.locator("#references .reference-card")).toHaveCount(2);
 
-  for (const label of [
-    "Move reference 1 up",
-    "Move reference 1 down",
-    "Move reference 2 up",
-    "Move reference 2 down",
-  ]) {
-    const button = page.getByRole("button", { name: label });
-    await expect(button).toBeVisible();
+  for (const [index, labels] of [
+    [0, ["Move reference 1 up", "Move reference 1 down"]],
+    [1, ["Move reference 2 up", "Move reference 2 down"]],
+  ] as const) {
+    await openReferenceOptions(page, index);
+    for (const label of labels) {
+      const button = page.getByRole("button", { name: label });
+      await expect(button).toBeVisible();
+    }
+    await page.locator("#content-dialog [data-close]").click();
+    await expect(page.locator("#content-dialog")).not.toBeVisible();
   }
 });

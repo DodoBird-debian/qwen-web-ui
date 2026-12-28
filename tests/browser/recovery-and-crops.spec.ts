@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { strFromU8, unzipSync } from "fflate";
 import { inspectImage } from "../../src/references/images";
+import { openSavedProjects, openTab, saveProjectLocally, selectEditMode, setPersistence } from "./_ribbon";
 
 async function configure(page: Page) {
   await page.route("**/config.json", route =>
@@ -25,12 +26,13 @@ async function fixture(page: Page, width = 512, height = 512, transparent = fals
   };
 }
 async function enableStorage(page: Page) {
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
 }
 async function seriesInputs(page: Page, total: number) {
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("series");
+  await openTab(page, "generation");
   await page.locator("#series-total").fill(String(total));
   await page.locator("#width").fill("512");
   await page.locator("#height").fill("512");
@@ -53,9 +55,11 @@ test("Create drops offer reference or whole-image edit and match legal source di
   await expect(page.locator("#references .reference-card")).toHaveCount(1);
   await drop();
   await page.getByRole("button", { name: "Edit this image", exact: true }).click();
-  await expect(page.locator("[data-mode=edit]")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("#whole-source")).toContainText("Source image · image 1");
-  await expect(page.locator("#match-source")).toContainText("640 × 480 (adjusted)");
+  await expect(page.locator("#intent-edit")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#edit-mode-label")).toHaveText("Edit mode: Whole image");
+  await expect(page.locator("[data-mode=edit]")).toHaveClass(/\bactive\b/);
+  await expect(page.locator("#whole-source")).toBeVisible();
+  await expect(page.locator("#match-source")).toContainText("Match source · 640 × 480 (adjusted)");
   await expect(page.locator("#width")).toHaveValue("1024");
   await page.locator("#match-source").click();
   await expect(page.locator("#width")).toHaveValue("640");
@@ -72,18 +76,20 @@ test("restores a settled masked draft with its source, reference and run options
   await page.locator("#connection-form button[type=submit]").click();
   await enableStorage(page);
   await page.locator("#prompt").fill("Keep this named project");
-  await page.locator("#save-project").click();
+  await saveProjectLocally(page);
   await expect(page.locator("#toast")).toContainText("Project saved in this browser");
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
+  await openTab(page, "edit");
   await page.locator("#source-upload").setInputFiles(png.file);
   const mask = page.locator(".mask-layer");
   await expect(mask).toBeVisible();
   await page.locator("#reference-upload").setInputFiles({ ...png.file, name: "style.png" });
-  await expect(page.locator("#references strong")).toHaveText("<image3>");
+  await expect(page.locator("#references .ref-tag-badge")).toHaveText("<image3>");
   await page.locator("#prompt").fill("Make the painted region match <image3>");
   await page.locator("#mask-feather").fill("8");
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("series");
+  await openTab(page, "generation");
   await page.locator("#series-total").fill("6");
   await mask.scrollIntoViewIfNeeded();
   const box = (await mask.boundingBox())!;
@@ -108,18 +114,18 @@ test("restores a settled masked draft with its source, reference and run options
   await expect(page.locator("#series-total")).toHaveValue("6");
   await expect(page.locator("#references .reference-card")).toHaveCount(1);
   await expect(page.locator(".guide-card")).toHaveCount(2);
-  await page.getByRole("button", { name: "Inspect guide" }).click();
+  await page.locator(".guide-card").nth(1).getByRole("button", { name: "Guide", exact: true }).click();
   await expect(page.locator(".guide-inspector")).toBeVisible();
   await page.locator("#content-dialog [data-close]").click();
   await expect(page.locator("#generate")).toBeEnabled();
-  await page.locator("#project-open").click();
+  await openSavedProjects(page);
   await expect(page.locator("#content-dialog .history-item")).toHaveCount(1);
   await expect(page.locator("#content-dialog .history-item")).toContainText("Keep this named project");
   await page.locator("#content-dialog [data-close]").click();
   await page.reload();
   await page.getByRole("button", { name: "Discard draft" }).click();
   await expect(page.locator("#draft-recovery")).toBeHidden();
-  await page.locator("#persist-browser").uncheck();
+  await setPersistence(page, false);
   await page.locator("#prompt").fill("Session only");
   await page.reload();
   await expect(page.locator("#prompt")).toHaveValue("");

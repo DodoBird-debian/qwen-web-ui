@@ -10,7 +10,9 @@ async function fixture(page: Page, recovering = false) {
       clientPath = '/src/api/runpod.ts', contractPath = '/src/api/contract.ts';
     const { ResultsPanel } = await import(resultsPath), { JobManager } = await import(jobsPath),
       { RunpodClient } = await import(clientPath), { DEFAULTS } = await import(contractPath);
-    const root = document.createElement('section'); root.id = 'proof-results'; document.body.append(root);
+    const root = document.createElement('section'); root.id = 'proof-results';
+    root.style.cssText = 'position:fixed;inset:0;z-index:9999;overflow:auto;background:#fff;';
+    document.body.append(root);
     const panel = new ResultsPanel(root);
     const frames: { seed: string; width: number; height: number; mime: string; blob: Blob; base64: string; composite?: Blob }[] = [];
     for (const [index, color] of ['red', 'blue'].entries()) {

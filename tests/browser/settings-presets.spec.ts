@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import defaults from "../../public/config.json" with { type: "json" };
+import { openSavedProjects, openTab, saveProjectLocally } from "./_ribbon";
 
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -158,9 +159,11 @@ test.describe("Settings presets and P2-3 / P2-4 controls", () => {
     // Wrap field stays hidden until transparent is checked
     await expect(wrapField).toBeHidden();
     await expect(wrapCheckbox).toBeChecked();
+    await openTab(page, "technicals");
     await expect(deliveryPolicy).toHaveValue("fit");
 
     // Default /run POST omits both delivery_policy and transparent_prompt_wrap
+    await openTab(page, "generation");
     await prompt.fill("Studio ceramic bowl");
     await page.locator("#width").fill("256");
     await page.locator("#height").fill("256");
@@ -179,6 +182,7 @@ test.describe("Settings presets and P2-3 / P2-4 controls", () => {
     await transparent.check();
     await expect(wrapField).toBeVisible();
     await wrapCheckbox.uncheck();
+    await openTab(page, "technicals");
     await deliveryPolicy.selectOption("lossless_only");
 
     // Request preview shows both fields
@@ -201,16 +205,18 @@ test.describe("Settings presets and P2-3 / P2-4 controls", () => {
     await expect(page.locator(".result-seed").first()).toContainText("Seed 42");
 
     // Save project, reset settings, then reopen project to verify round-trip
-    await page.locator("#save-project").click();
+    await saveProjectLocally(page);
     await expect(page.locator("#toast")).toContainText("Project saved");
 
+    await openTab(page, "technicals");
     await page.locator("#reset-settings").click();
     await expect(deliveryPolicy).toHaveValue("fit");
+    await openTab(page, "generation");
     await expect(transparent).not.toBeChecked();
     await expect(wrapCheckbox).toBeChecked();
     await expect(wrapField).toBeHidden();
 
-    await page.locator("#project-open").click();
+    await openSavedProjects(page);
     await page
       .locator("#content-dialog .history-item")
       .filter({ hasText: "Studio ceramic bowl" })
@@ -218,14 +224,18 @@ test.describe("Settings presets and P2-3 / P2-4 controls", () => {
       .click();
     await expect(page.locator("#content-dialog")).toBeHidden();
 
+    await openTab(page, "technicals");
     await expect(deliveryPolicy).toHaveValue("lossless_only");
+    await openTab(page, "generation");
     await expect(transparent).toBeChecked();
     await expect(wrapField).toBeVisible();
     await expect(wrapCheckbox).not.toBeChecked();
 
     // Reset settings resets both back to defaults
+    await openTab(page, "technicals");
     await page.locator("#reset-settings").click();
     await expect(deliveryPolicy).toHaveValue("fit");
+    await openTab(page, "generation");
     await expect(transparent).not.toBeChecked();
     await expect(wrapCheckbox).toBeChecked();
     await expect(wrapField).toBeHidden();

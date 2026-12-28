@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openTab } from './_ribbon';
 async function initialize(page: Page) {
   await page.route('**/__storage-fixture', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Storage fixture</title>' }));
   await page.goto('/__storage-fixture');
@@ -331,6 +332,7 @@ test('toggling #persist-browser on and off succeeds and loads IndexedDB history 
   });
 
   await page.goto('/');
+  await openTab(page, 'projects');
   const toggle = page.locator('#persist-browser');
   await expect(toggle).toBeVisible();
   await expect(toggle).not.toBeChecked();

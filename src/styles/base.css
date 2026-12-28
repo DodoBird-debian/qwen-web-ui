@@ -1,140 +1,115 @@
 :root {
-  font-family:
-    Inter,
-    ui-sans-serif,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
-  color: #e9eae7;
-  background: #111315;
-  font-synthesis: none;
-  --bg: #111315;
-  --panel: #17191b;
-  --line: #2a2d2f;
-  --muted: #8f9694;
-  --accent: #c5f16b;
-  --ink: #182015;
+  /* Black & White Editorial Palette + Blue Shades Only When Needed */
+  --bg-page: #F6F6F6;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F0F0F0;
+  --bg-hover: #EAEAEA;
+
+  --ink-primary: #111111;
+  --ink-secondary: #4A4A4A;
+  --ink-muted: #767676;
+
+  --border-light: #E4E4E4;
+  --border-strong: #CCCCCC;
+  --border-ink: #111111;
+
+  /* Blue accents — active, selected, primary action, telemetry */
+  --blue-600: #1D4ED8;
+  --blue-500: #2563EB;
+  --blue-400: #3B82F6;
+  --blue-100: #DBEAFE;
+  --blue-50: #EFF6FF;
+
+  /* Semantic error (subtle, editorial) */
+  --danger-ink: #B91C1C;
+  --danger-bg: #FEF2F2;
+  --danger-border: #FECACA;
+
+  --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
 }
-* {
+
+*, *::before, *::after {
   box-sizing: border-box;
-}
-body {
   margin: 0;
-}
-button,
-input,
-textarea,
-select {
-  font: inherit;
-}
-button,
-a,
-label[for] {
-  -webkit-tap-highlight-color: transparent;
-}
-button {
-  cursor: pointer;
-}
-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-a {
-  color: inherit;
-  text-decoration: none;
-}
-[hidden] {
-  display: none !important;
-}
-a:focus-visible,
-button:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible,
-summary:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-.skip-link {
-  position: fixed;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.skip-link:focus,
-.skip-link:focus-visible {
-  top: 8px;
-  left: 8px;
-  z-index: 100;
-  width: auto;
-  height: auto;
-  clip-path: none;
-  padding: 8px 14px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: var(--ink);
-  font-weight: 600;
-  font-size: 13px;
-  text-decoration: none;
-}
-button {
-  color: inherit;
-}
-input,
-select,
-textarea {
-  color: #e5e8e3;
-  background: #202325;
-  border: 1px solid #353a3b;
-  border-radius: 7px;
-  padding: 10px 11px;
-  min-width: 0;
-  width: 100%;
-}
-input:focus,
-textarea:focus,
-select:focus {
-  border-color: #8ca74f;
-}
-input[type="checkbox"] {
-  accent-color: var(--accent);
-  width: auto;
-}
-input[type="range"] {
-  accent-color: var(--accent);
   padding: 0;
 }
-textarea {
-  resize: vertical;
-  line-height: 1.6;
-}
-select {
-  color-scheme: dark;
-}
-h1,
-h2,
-p {
-  margin: 0;
-}
-h2 {
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-page);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
   font-size: 13px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom subtle monochrome scrollbars */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #CCCCCC; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #999999; }
+
+[hidden] { display: none !important; }
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+select { color-scheme: light; }
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--blue-500);
+  outline-offset: 1px;
+}
+
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 12px;
+  z-index: 9999;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--blue-600);
+  color: #FFFFFF;
+  font-size: 12px;
   font-weight: 600;
+  text-decoration: none;
 }
-small,
-.subtle {
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.6;
+
+.skip-link:focus {
+  top: 8px;
 }
-.mono {
-  font-family: "SFMono-Regular", Consolas, monospace;
-}
+
+.mono { font-family: var(--font-mono); }
+.subtle { color: var(--ink-muted); font-size: 11.5px; }
 .eyebrow {
-  font-size: 9px;
-  color: var(--muted);
-  letter-spacing: 1.8px;
-  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+/* Main 3-Band Vertical Workstation Shell */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
 }

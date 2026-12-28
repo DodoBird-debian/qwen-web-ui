@@ -33,8 +33,12 @@ test("ten-image shortcut previews 4+4+2 and sends only three sequential API requ
   await page.locator("#width").fill("512");await page.locator("#height").fill("512");
   await page.locator("#seed").fill("100");
   await expect(page.locator("#generate")).toBeEnabled();
+  await page.locator("#batch-plan-open").click();
+  await expect(page.locator("#batch-plan-dialog")).toBeVisible();
   await page.getByRole("button", { name: "Preview request 3: 2 images" }).click();
   await expect(page.locator("#batch-details")).toContainText("108, 109");
+  await page.locator("#batch-plan-dialog .dialog-actions [data-close]").click();
+  await expect(page.locator("#batch-plan-dialog")).not.toBeVisible();
   expect(bodies).toHaveLength(0);
   await page.locator("#generate").click();
   await expect(page.locator("#run-progress")).toContainText("completed · 10 / 10");
@@ -45,7 +49,7 @@ test("ten-image shortcut previews 4+4+2 and sends only three sequential API requ
   expect(bodies).toHaveLength(3);
   await expect(page.locator(".raw-variant img")).toHaveCount(10);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator("#run-controls").scrollIntoViewIfNeeded();
+  await page.locator("#run-controls-bar").scrollIntoViewIfNeeded();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.locator("#run-controls").screenshot({ path: "/tmp/qwen-batch-planner.png" });
+  await page.locator("#run-controls-bar").screenshot({ path: "/tmp/qwen-batch-planner.png" });
 });

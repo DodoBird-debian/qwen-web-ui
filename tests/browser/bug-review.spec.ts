@@ -1,4 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
+import {
+  openJobHistory,
+  openReferenceOptions,
+  openSavedProjects,
+  openTab,
+  saveProjectLocally,
+  selectCreateMode,
+  selectEditMode,
+  setPersistence,
+} from "./_ribbon";
 
 async function savedFixture(page: Page, kind: "completed" | "inpaint" | "projects") {
   return page.evaluate(async (kind) => {
@@ -49,7 +59,7 @@ test("manual resume shows a completed local image without polling or replacing i
     return route.fulfill({ status: 404, json: {} });
   });
   await savedFixture(page, "completed");
-  await page.locator("#history-open").click();
+  await openJobHistory(page);
   await page.locator("#manual-job-id").fill("job");
   await page.getByRole("button", { name: "Resume polling" }).click();
   await expect(page.locator(".result-seed")).toHaveText("Seed 41");
@@ -94,9 +104,10 @@ test("a series preview shows each batch and importing one image resets the plann
   });
   await page.locator("#prompt").fill("A preview");
   await page.locator("#seed").fill("41");
-  await page.locator("#run-options > summary").click();
   await page.locator("#separate-jobs").check();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("series");
+  await openTab(page, "generation");
   await page.locator("#series-total").fill("8");
   await page.locator("#request-preview").click();
   const dialog = page.locator("#content-dialog");
@@ -120,11 +131,11 @@ test("saving a text project after an inpaint project leaves its editor empty", a
   await savedFixture(page, "projects");
   const dialog = page.locator("#content-dialog");
   for (const title of ["Project A", "Project B"]) {
-    await page.locator("#project-open").click();
+    await openSavedProjects(page);
     await dialog.locator("article").filter({ hasText: title }).getByRole("button", { name: "Open" }).click();
     await expect(dialog).not.toBeVisible();
   }
-  await page.locator("#save-project").click();
+  await saveProjectLocally(page);
   await expect(page.locator("#toast")).toContainText("Project saved");
   expect(await page.evaluate(async () => {
     const storage = "/src/storage/indexeddb.ts";
@@ -153,11 +164,11 @@ test("a corrupt image does not discard later valid images in the same response",
       { ...image, seed: 43 },
     ] } } });
   });
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
+  await openTab(page, "generation");
   await page.locator("#prompt").fill("Three images");
   await page.locator("#seed").fill("41");
-  await page.locator("#run-options > summary").click();
   await page.locator("#image-count").selectOption("3");
   await page.locator("#generate").click();
   await expect(page.locator(".result-seed")).toHaveText(["Seed 41", "Seed 43"]);
@@ -177,7 +188,7 @@ test("a corrupt image does not discard later valid images in the same response",
 
 for (const outpaint of [false, true]) {
   test(`seed reuse preserves the saved ${outpaint ? "outpaint placement" : "cropped inpaint mask"}`, async ({ page }) => {
-    await page.locator("#persist-browser").check();
+    await setPersistence(page, true);
     await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
     const fixture = await page.evaluate(async (outpaint) => {
       const storage = "/src/storage/db.ts";
@@ -227,20 +238,21 @@ for (const outpaint of [false, true]) {
         { image_base64: fixture.png, mime_type: "image/png", width: 256, height: 256, seed: 41 },
       ] } } });
     });
-    await page.locator("#history-open").click();
+    await openJobHistory(page);
     await page.getByRole("button", { name: "View results", exact: true }).click();
     await page.locator(".result-more > summary").click();
     await page.getByRole("button", { name: "Reuse settings and seed", exact: true }).click();
     await expect(page.locator("#reused-inpaint")).toContainText("will apply the saved mask");
+    await openTab(page, "generation");
     await page.locator("#width").fill("288");
     await expect(page.locator("#reused-inpaint")).toContainText("will return a raw image");
     await page.locator("#width").fill("256");
     await expect(page.locator("#reused-inpaint")).toContainText("will apply the saved mask");
     if (outpaint) {
-      await page.locator("#save-project").click();
+      await saveProjectLocally(page);
       await expect(page.locator("#toast")).toContainText("Project saved");
       await page.reload();
-      await page.locator("#project-open").click();
+      await openSavedProjects(page);
       await page.getByRole("button", { name: "Open", exact: true }).click();
       await expect(page.locator("#reused-inpaint")).toContainText("will apply the saved mask");
     }
@@ -300,7 +312,7 @@ async function releaseFileRead(page: Page) {
   await page.evaluate(() => (window as any).finishFixtureRead());
 }
 async function inpaintCanvas(page: Page) {
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
   await page.locator("#source-upload").setInputFiles(await pngFile(page, "source.png", "#208040"));
   const mask = page.locator(".mask-layer");
   await mask.scrollIntoViewIfNeeded();
@@ -317,7 +329,7 @@ const centerAlpha = (page: Page) => page.locator(".mask-layer").evaluate(
 );
 
 test("a slow source selection cannot replace the newer source or its painted mask", async ({ page }) => {
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
   const input = page.locator("#source-upload");
   const source = page.locator(".canvas-stage > canvas").first();
   const color = () => source.evaluate((c: HTMLCanvasElement) =>
@@ -362,8 +374,8 @@ test("region instructions retain their reserved source tag across a mode round t
   await instruction.fill(text);
   await instruction.press("Tab");
   await expect(page.locator("#generate")).toBeEnabled();
-  await page.locator("[data-mode=generate]").click();
-  await page.locator("[data-mode=inpaint]").click();
+  await selectCreateMode(page);
+  await selectEditMode(page, "inpaint");
   await expect(instruction).toHaveValue(text);
   await expect(page.locator("#generate")).toBeEnabled();
   await page.locator("#request-preview").click();
@@ -378,7 +390,7 @@ test("one-cell comparison export matches preview and the outgoing frozen request
   });
   await page.locator("#prompt").fill("An elm");
   await page.locator("#seed").fill("41");
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("grid");
   await page.locator("#grid-x").selectOption("seed");
   await page.locator("#grid-x-values").fill("123");
@@ -386,6 +398,7 @@ test("one-cell comparison export matches preview and the outgoing frozen request
   await page.locator("#request-preview").click();
   await expect(page.locator(".json-preview")).toContainText('"seed": 123');
   await page.keyboard.press("Escape");
+  await openTab(page, "projects");
   const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#export-request").click()]);
   const { readFile } = await import("node:fs/promises");
   const payload = await readFile((await file.path())!, "utf8");
@@ -397,9 +410,11 @@ test("one-cell comparison export matches preview and the outgoing frozen request
 test("a multi-request JSON export downloads each prepared batch independently", async ({ page }) => {
   await page.locator("#prompt").fill("A five-image series");
   await page.locator("#seed").fill("41");
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("series");
+  await openTab(page, "generation");
   await page.locator("#series-total").fill("5");
+  await openTab(page, "projects");
   await page.locator("#export-request").click();
   await expect(page.getByRole("heading", { name: "Export a planned request" })).toBeVisible();
   const { readFile } = await import("node:fs/promises");
@@ -438,11 +453,13 @@ test("saving an empty key uses the server default and an explicit new key overri
 
 test("Find uses selects a literal reference alias and the request compiles its tag", async ({ page }) => {
   await page.locator("#reference-upload").setInputFiles(await pngFile(page, "vase.png", "pink"));
+  await openReferenceOptions(page, 0);
   await page.getByLabel("Reference 1 alias").fill("vase");
   await page.getByLabel("Reference 1 alias").press("Tab");
+  await page.locator("#content-dialog [data-close]").click();
   await page.locator("#prompt").fill("Use @{vase}");
   await expect(page.locator("[data-reference-uses]")).toHaveText("1 prompt uses");
-  await page.getByLabel("More actions for reference 1").click();
+  await openReferenceOptions(page, 0);
   await page.getByRole("button", { name: "Find uses" }).click();
   expect(await page.locator("#prompt").evaluate((t: HTMLTextAreaElement) =>
     t.value.slice(t.selectionStart, t.selectionEnd))).toBe("@{vase}");
@@ -458,8 +475,9 @@ test("a leading zero is normalized and the first click after editing the series 
   });
   await page.locator("#prompt").fill("An elm");
   await page.locator("#seed").fill("0041");
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("series");
+  await openTab(page, "generation");
   await page.locator("#series-total").fill("2");
   await expect(page.locator("#generate")).toBeEnabled();
   await page.locator("#generate").click();
@@ -477,7 +495,7 @@ test("a text-only request import discards the old outpaint canvas before project
   await page.locator("#json-upload").setInputFiles({ name: "request.json", mimeType: "application/json",
     buffer: Buffer.from(JSON.stringify({ input: { prompt: "A blank canvas" } })) });
   await expect(page.locator("#prompt")).toHaveValue("A blank canvas");
-  await page.locator("#save-project").click();
+  await saveProjectLocally(page);
   await expect(page.locator("#toast")).toContainText("Project saved");
   expect(await page.evaluate(async () => {
     const mod = "/src/storage/db.ts";
@@ -488,30 +506,30 @@ test("a text-only request import discards the old outpaint canvas before project
 });
 
 test("re-enabling persistence keeps a newer project from another tab and migrates session-only work", async ({ page, context }) => {
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
   await page.locator("#prompt").fill("First revision");
-  await page.locator("#save-project").click();
+  await saveProjectLocally(page);
   await expect(page.locator("#toast")).toContainText("Project saved");
   const other = await context.newPage();
   await other.route("**/config.json", route => route.fulfill({ json: { endpointId: "fixture", serverAuth: true } }));
   await other.goto("/");
-  await other.locator("#project-open").click();
+  await openSavedProjects(other);
   await other.locator(".history-item").filter({ hasText: "First revision" }).getByRole("button", { name: "Open" }).click();
   await other.locator("#prompt").fill("Cross-tab revision");
-  await other.locator("#save-project").click();
+  await saveProjectLocally(other);
   await expect(other.locator("#toast")).toContainText("Project saved");
-  await page.locator("#persist-browser").uncheck();
+  await setPersistence(page, false);
   await expect(page.locator("#storage-mode-note")).toContainText("Session only");
   await page.evaluate(async () => {
     const storage = "/src/storage/db.ts";
     const { put } = await import(storage);
     await put("projects", { id: "session-only", created: Date.now(), title: "Session-only project" });
   });
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#toast")).toContainText("Browser persistence enabled");
   await other.reload();
-  await other.locator("#project-open").click();
+  await openSavedProjects(other);
   await expect(other.locator(".history-item").filter({ hasText: "Cross-tab revision" })).toHaveCount(1);
   await expect(other.locator(".history-item").filter({ hasText: "First revision" })).toHaveCount(0);
   await expect(other.locator(".history-item").filter({ hasText: "Session-only project" })).toHaveCount(1);
@@ -538,13 +556,14 @@ test("recovering an unrelated job replaces the displayed series and exports only
   await runReturnedImage(page, (await pngFile(page, "orange.png", "orange", 256)).buffer.toString("base64"), 256);
   await page.locator("#prompt").fill("A series");
   await page.locator("#seed").fill("41");
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("series");
+  await openTab(page, "generation");
   await page.locator("#series-total").fill("2");
   await expect(page.locator("#generate")).toBeEnabled();
   await page.locator("#generate").click();
   await expect(page.locator(".result-seed")).toHaveText(["Seed 41", "Seed 42"]);
-  await page.locator("#history-open").click();
+  await openJobHistory(page);
   await page.locator("#manual-job-id").fill("unrelated");
   await page.getByRole("button", { name: "Resume polling" }).click();
   await expect(page.locator("#job-status")).toContainText("Completed · unrelated");
@@ -561,6 +580,7 @@ test("inspector maps a proportionally reduced raw image to the same source pixel
   await inpaintCanvas(page);
   await paintCenter(page);
   await page.locator("#crop-mask").uncheck();
+  await openTab(page, "generation");
   await page.locator("#width").fill("256");
   await page.locator("#height").fill("256");
   await page.locator("#seed").fill("41");
@@ -636,7 +656,7 @@ test("history migrates legacy media, pages the list and reads heavy data only wh
   await page.reload();
   await expect(page.locator("#image-history-count")).toHaveText("32 images");
   await expect(page.locator(".image-history-card")).toHaveCount(12);
-  await page.locator("#history-open").click();
+  await openJobHistory(page);
   await expect(page.locator(".history-item")).toHaveCount(30);
   await page.getByRole("button", { name: "Older jobs" }).click();
   await expect(page.locator(".history-item")).toHaveCount(2);
@@ -647,7 +667,7 @@ test("history migrates legacy media, pages the list and reads heavy data only wh
   await rows.last().getByRole("button", { name: "View results" }).click();
   await expect(page.locator(".result-seed")).toHaveText("Seed 0");
   expect((await reads()).filter(([store]) => store === "jobs")).toEqual([["jobs", "get"]]);
-  await page.locator("#history-open").click();
+  await openJobHistory(page);
   await page.getByRole("button", { name: "Older jobs" }).click();
   await rows.last().getByRole("button", { name: "Reuse request" }).click();
   await expect(page.locator("#prompt")).toHaveValue("Job 0");

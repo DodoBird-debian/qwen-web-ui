@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { setPersistence } from "./_ribbon";
 
 async function startStudio(page: Page, endpoint = "timing-endpoint") {
   await page.goto("/");
@@ -164,7 +165,7 @@ test("handles IndexedDB QuotaExceededError on job save with quota usage, history
   png = await makePngBase64(page, 512, 512);
 
   // Enable browser storage
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
 
   // Mock navigator.storage.estimate and force QuotaExceededError when saving the completed job
@@ -362,7 +363,7 @@ test("Retry saving result re-attempts IndexedDB write, keeps error while still f
   await startStudio(page, "retry-quota-endpoint");
   png = await makePngBase64(page, 512, 512);
 
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
 
   // Mock navigator.storage.estimate and controllable QuotaExceededError on completed job puts
@@ -512,7 +513,7 @@ test("Retry saving result re-attempts IndexedDB write, keeps error while still f
 test("DraftRecovery suppresses stale delayed quota toast when persistence is disabled before estimate resolves (BUG-2)", async ({ page }) => {
   await startStudio(page, "draft-quota-disable-endpoint");
 
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
 
   await page.evaluate(() => {
@@ -562,7 +563,7 @@ test("DraftRecovery suppresses stale delayed quota toast when persistence is dis
 
   // Confirm estimate() has NOT resolved yet, then disable browser storage
   expect(await page.evaluate(() => (window as unknown as { __estimateResolved: number }).__estimateResolved)).toBe(0);
-  await page.locator("#persist-browser").uncheck();
+  await setPersistence(page, false);
   await expect(page.locator("#draft-recovery")).toBeHidden();
 
   // Observe any toasts fired after disabling persistence, then resolve the delayed estimate()
@@ -606,7 +607,7 @@ test("DraftRecovery suppresses stale delayed quota toast when persistence is dis
 test("DraftRecovery does not overwrite a newer non-quota failure banner or fire stale quota toast when an earlier delayed estimate resolves (BUG-2)", async ({ page }) => {
   await startStudio(page, "draft-quota-supersede-endpoint");
 
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
 
   await page.evaluate(() => {

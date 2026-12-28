@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { openReferenceOptions, openTab, selectEditMode } from "./_ribbon";
 
 async function image(page: Page) {
   return page.evaluate(() => {
@@ -30,10 +31,10 @@ async function connect(page: Page) {
   await page.locator("#connection-form button[type=submit]").click();
 }
 
-for (const [selector, extending] of [["[data-mode=inpaint]", false], ["#open-outpaint", true]] as const) {
+for (const [mode, extending] of [["inpaint", false], ["outpaint", true]] as const) {
   test(`pasting into empty ${extending ? "Outpaint" : "Inpaint"} loads a source, then additional pastes add references`, async ({ page }) => {
     await page.goto("/");
-    await page.locator(selector).click();
+    await selectEditMode(page, mode);
     await expect(page.locator("#edit-empty-title")).toContainText(extending ? "extend" : "edit");
     await expect(page.locator("#generate-empty")).toBeHidden();
     await paste(page);
@@ -42,7 +43,7 @@ for (const [selector, extending] of [["[data-mode=inpaint]", false], ["#open-out
     await expect(page.locator("#outpaint-enabled")).toBeChecked({ checked: extending });
     await paste(page);
     await expect(page.locator("#references .reference-card")).toHaveCount(1);
-    await expect(page.locator("#references strong")).toHaveText("<image3>");
+    await expect(page.locator("#references .ref-tag-badge")).toHaveText("<image3>");
     await expect(page.locator("#outpaint-enabled")).toBeChecked({ checked: extending });
   });
 }
@@ -51,14 +52,14 @@ test("Generate and Image edit pastes remain references; existing references can 
   await page.goto("/");
   await paste(page);
   await expect(page.locator("#references .reference-card")).toHaveCount(1);
-  await page.locator("[data-mode=edit]").click();
+  await selectEditMode(page, "whole");
   await paste(page);
   await expect(page.locator("#references .reference-card")).toHaveCount(2);
   await page.locator("#match-source").click();
   await expect(page.locator("#width")).toHaveValue("512");
   await expect(page.locator("#height")).toHaveValue("512");
   await expect(page.locator("#canvas-viewport")).toBeHidden();
-  await page.locator("#open-outpaint").click();
+  await selectEditMode(page, "outpaint");
   await page.locator("#empty-choose").click();
   await page.locator(".source-picker button").first().click();
   await expect(page.locator("#canvas-viewport")).toBeVisible();
@@ -68,7 +69,7 @@ test("Generate and Image edit pastes remain references; existing references can 
 
 test("dropping on the empty edit canvas loads a source", async ({ page }) => {
   await page.goto("/");
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
   await page.locator("#empty-state").evaluate(async element => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 512;
@@ -83,19 +84,20 @@ test("dropping on the empty edit canvas loads a source", async ({ page }) => {
 
 test("run controls have one owner, presets reflect edits, and enabling a negative prompt explicitly sets CFG", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator("#run-controls #image-count")).toHaveCount(1);
-  await expect(page.locator("#settings #image-count, #settings #separate-jobs")).toHaveCount(0);
+  await expect(page.locator("#run-controls-bar #image-count")).toHaveCount(1);
+  await expect(page.locator("#image-count")).toHaveCount(1);
+  await expect(page.locator("#separate-jobs")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Create 1 images", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Create 10 images", exact: true }).click();
   await expect(page.locator("#run-summary")).toContainText("4 + 4 + 2");
   await expect(page.getByRole("button", { name: "Create 10 images", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.locator("#run-options > summary").click();
   await page.locator("#series-total").fill("11");
   await expect(page.locator(".count-preset[aria-pressed=true]")).toHaveCount(0);
   await page.locator("#negative-enable").click();
   await expect(page.locator("#cfg")).toHaveValue("2");
   await expect(page.locator("#negative-prompt")).toBeFocused();
   await page.locator("#negative-prompt").fill("blurred");
+  await openTab(page, "technicals");
   await page.locator("#reset-settings").click();
   await expect(page.locator("#negative-field")).toBeHidden();
   await page.locator("#negative-enable").click();
@@ -121,13 +123,17 @@ test("three prompt variants keep shared instructions, references and seed, with 
   await page.locator("#height").fill("512");
   await page.locator("#seed").fill("100");
   await expect(page.locator("#run-kind")).toBeHidden();
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("variants");
   await page.locator("#prompt").fill("Keep the product in <image1>.");
+  await page.locator("#open-variants-btn").click();
   await page.locator("#prompt-variants").fill("Warm | Warm light on <image2>\nCool | Cool light\nNeutral | Neutral light");
+  await page.locator("#variants-apply").click();
   await expect(page.locator("#validation")).toContainText("<image2> has no attached reference image");
   await expect(page.locator("#generate")).toBeDisabled();
+  await page.locator("#open-variants-btn").click();
   await page.locator("#prompt-variants").fill("Warm | Warm light\nCool | Cool light\nNeutral | Neutral light");
+  await page.locator("#variants-apply").click();
   await expect(page.locator("#composer-run-summary")).toContainText("3 images · 3 requests");
   await page.locator("#request-preview").click();
   await page.locator("#content-dialog select").selectOption("2");
@@ -157,7 +163,7 @@ test("Generate shortcut uses submission guards, terminal activity unsticks, and 
     return route.fulfill({ json: { id: "shortcuts", status: submit ? "IN_QUEUE" : done ? "COMPLETED" : "IN_PROGRESS",
       ...(done ? { output: { images: [{ image_base64: png, mime_type: "image/png", width: 512, height: 512, seed: 100 }] } } : {}) } });
   });
-  await expect(page.locator(".composer #validation")).toContainText("prompt");
+  await expect(page.locator(".prompt-pane #validation")).toContainText("prompt");
   await expect(page.locator("#generate")).toHaveAttribute("aria-describedby", "validation");
   await page.locator("#prompt").press("Control+Enter");
   expect(posts).toBe(0);
@@ -167,13 +173,14 @@ test("Generate shortcut uses submission guards, terminal activity unsticks, and 
   await page.locator("#height").fill("512");
   await page.locator("#seed").fill("100");
   await page.locator("#prompt").press("Control+Enter");
-  await expect(page.locator("#generation-activity")).toHaveCSS("position", "sticky");
+  await expect(page.locator("#generation-activity")).toHaveClass(/\bactive\b/);
   await page.locator("#prompt").press("Control+Enter");
   await page.locator("#prompt").press("Meta+Enter");
   expect(posts).toBe(1);
   done = true;
   await expect(page.locator("#generation-state")).toHaveText("Generation completed");
-  await expect(page.locator("#generation-activity")).toHaveCSS("position", "relative");
+  await expect(page.locator("#generation-activity")).not.toHaveClass(/\bactive\b/);
+  await expect(page.locator("#generation-activity")).toHaveAttribute("data-state", "COMPLETED");
   await page.locator("#history-toggle").click();
   await expect(page.locator("#image-history-content")).toBeHidden();
   await expect(page.locator("#history-toggle")).toHaveAttribute("aria-expanded", "false");
@@ -187,7 +194,7 @@ test("Generate shortcut uses submission guards, terminal activity unsticks, and 
   await expect(dialog.locator(".notice")).toContainText("image/webp");
   await expect(dialog.getByRole("button", { name: "Download export", exact: true })).toBeEnabled();
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
   await page.locator("#empty-choose").click();
   await page.locator(".source-picker button").click();
   await expect(page.locator(".mask-layer")).toBeVisible();
@@ -252,7 +259,7 @@ test("editor shortcuts preserve text undo, mask focus, stroke geometry, and zoom
 test("reference preparation automatically refreshes and never applies stale settings", async ({ page }) => {
   await page.goto("/");
   await addReference(page);
-  await page.getByLabel("More actions for reference 1").click();
+  await openReferenceOptions(page, 0);
   await page.getByRole("button", { name: "Resize / encode", exact: true }).click();
   const apply = page.getByRole("button", { name: "Apply prepared image", exact: true });
   await expect(apply).toBeEnabled();
@@ -271,7 +278,7 @@ test("reference preparation automatically refreshes and never applies stale sett
   await page.locator("#compress-size").fill("128");
   await expect(apply).toBeEnabled();
   await apply.click();
-  await expect(page.locator("#references .reference-info")).toContainText("128×128");
+  await expect(page.locator("#references .ref-dims")).toHaveAttribute("title", /128×128/);
 });
 
 test("shortcuts ignore dialogs and composition, and Generate commits a focused region instruction", async ({ page }) => {
@@ -282,7 +289,7 @@ test("shortcuts ignore dialogs and composition, and Generate commits a focused r
     return route.fulfill({ json: { id: "region-shortcut", status: "IN_PROGRESS" } });
   });
   await connect(page);
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
   await paste(page);
   const mask = page.locator(".mask-layer");
   await mask.scrollIntoViewIfNeeded();
@@ -299,7 +306,9 @@ test("shortcuts ignore dialogs and composition, and Generate commits a focused r
   ));
   expect(requests).toHaveLength(0);
   await page.locator("#prompt").press("Alt+4");
-  await expect(page.locator("[data-mode=inpaint]")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("[data-mode=inpaint]")).toHaveClass(/\bactive\b/);
+  await expect(page.locator("#outpaint-enabled")).not.toBeChecked();
+  await expect(page.locator("#edit-mode-label")).toHaveText("Edit mode: Paint an area");
   await page.getByLabel("Region 1 instruction").fill("Turn this patch orange");
   await page.getByLabel("Region 1 instruction").press("Control+Enter");
   await expect.poll(() => requests.length).toBe(1);
@@ -309,19 +318,22 @@ test("shortcuts ignore dialogs and composition, and Generate commits a focused r
 test("editor panels split only with enough workspace width and mobile navigation tracks sections", async ({ page }) => {
   await page.setViewportSize({ width: 1800, height: 1000 });
   await page.goto("/");
-  await page.locator("#open-outpaint").click();
+  await selectEditMode(page, "outpaint");
   await paste(page);
   await expect(page.locator("#outpaint-size")).toContainText("Final canvas");
   await expect(page.locator("#run-summary")).toContainText("request");
   const canvas = page.locator("#canvas-area"), panels = page.locator("#edit-panels");
   await expect.poll(async () => Math.abs((await canvas.boundingBox())!.y - (await panels.boundingBox())!.y)).toBeLessThan(2);
   await page.screenshot({ path: "/tmp/qwen-ui-editor-wide.png", fullPage: true });
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await expect.poll(async () => (await panels.boundingBox())!.y - (await canvas.boundingBox())!.y).toBeGreaterThan(250);
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect.poll(async () => {
+    const c = (await canvas.boundingBox())!, p = (await panels.boundingBox())!;
+    return p.y - (c.y + c.height);
+  }).toBeGreaterThanOrEqual(-2);
   await page.setViewportSize({ width: 390, height: 844 });
   const nav = page.getByRole("navigation", { name: "Workspace sections" });
-  await nav.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(nav.getByRole("button", { name: "Settings", exact: true })).toHaveAttribute("aria-current", "location");
+  await nav.getByRole("button", { name: "Ribbon", exact: true }).click();
+  await expect(nav.getByRole("button", { name: "Ribbon", exact: true })).toHaveAttribute("aria-current", "location");
   await nav.getByRole("button", { name: /References/ }).click();
   await expect(nav.getByRole("button", { name: /References/ })).toHaveAttribute("aria-current", "location");
   await addReference(page);
@@ -331,6 +343,6 @@ test("editor panels split only with enough workspace width and mobile navigation
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  await nav.getByRole("button", { name: "Workspace", exact: true }).click();
+  await nav.getByRole("button", { name: "Stage", exact: true }).click();
   await page.screenshot({ path: "/tmp/qwen-ui-editor-mobile.png", fullPage: true });
 });

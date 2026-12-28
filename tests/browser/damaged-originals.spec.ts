@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openTab, setPersistence } from './_ribbon';
 
 for (const kind of ['single', 'series']) {
   test(`damaged original metadata preserves healthy ${kind} output and blocks paid continuation`, async ({ page }) => {
@@ -17,17 +18,19 @@ for (const kind of ['single', 'series']) {
         },
       } } });
     });
-    await page.goto('/'); await page.locator('#persist-browser').check();
+    await page.goto('/'); await setPersistence(page, true);
     await expect(page.locator('#storage-mode-note')).toContainText('Saved in this browser');
     png = await page.evaluate(() => {
       const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
       canvas.getContext('2d')!.fillRect(0, 0, 256, 256); return canvas.toDataURL().split(',')[1];
     });
+    await openTab(page, 'generation');
     await page.locator('#prompt').fill('Original recovery fixture'); await page.locator('#seed').fill('42');
     await page.locator('#width').fill('256'); await page.locator('#height').fill('256');
-    await page.locator('#run-options > summary').click();
     if (kind === 'series') {
+      await openTab(page, 'grid');
       await page.locator('#run-kind').selectOption('series');
+      await openTab(page, 'generation');
       await page.locator('#series-total').fill('4'); await page.locator('#series-batch').selectOption('2');
     } else await page.locator('#image-count').selectOption('2');
     await expect(page.locator('#generate')).toBeEnabled(); await page.locator('#generate').click();

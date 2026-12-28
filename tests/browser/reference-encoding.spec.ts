@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { openReferenceOptions } from './_ribbon';
 
 for (const scenario of ['png', 'webp', 'jpeg', 'mime-fallback', 'null', 'invalid-header', 'header-mime', 'header-size', 'draw-error', 'close']) {
   test(`reference preparation honors encoding and ownership: ${scenario}`, async ({ page }) => {
@@ -9,9 +10,9 @@ for (const scenario of ['png', 'webp', 'jpeg', 'mime-fallback', 'null', 'invalid
     const bytes = await readFile(new URL('../fixtures/worker-result.png', import.meta.url));
     await page.locator('#reference-upload').setInputFiles({ name: 'portrait.png', mimeType: 'image/png', buffer: bytes });
     const card = page.locator('#references .reference-card'); await expect(card).toHaveCount(1);
+    await openReferenceOptions(page, 0);
     await page.getByLabel('Reference 1 alias', { exact: true }).fill('Main person');
     await page.getByLabel('Reference 1 alias', { exact: true }).press('Tab');
-    await page.getByLabel('More actions for reference 1', { exact: true }).click();
     await page.getByLabel('Reference 1 role', { exact: true }).selectOption('person');
     const original = await card.evaluate(element => ({ id: (element as HTMLElement).dataset.referenceId,
       url: element.querySelector<HTMLImageElement>('img')!.src }));
@@ -46,11 +47,12 @@ for (const scenario of ['png', 'webp', 'jpeg', 'mime-fallback', 'null', 'invalid
       (window as any).encodingOwnership = () => ({ opened, closed, urls, revoked,
         canvasesReleased: canvases.every(canvas => canvas.width === 1 && canvas.height === 1) });
     }, { scenario, originalURL: original.url });
-    await card.getByRole('button', { name: 'Resize / encode', exact: true }).click();
+    const modal = page.locator('#content-dialog');
+    await modal.getByRole('button', { name: 'Resize / encode', exact: true }).click();
     await page.locator('#compress-size').fill('128');
     const format = ['webp', 'mime-fallback', 'header-mime'].includes(scenario) ? 'webp' : scenario === 'jpeg' ? 'jpeg' : 'png';
     await page.locator('#compress-format').selectOption(format);
-    const modal = page.locator('#content-dialog'), apply = modal.getByRole('button', { name: 'Apply prepared image', exact: true });
+    const apply = modal.getByRole('button', { name: 'Apply prepared image', exact: true });
     await modal.getByRole('button', { name: 'Preview encoding', exact: true }).click();
     const success = ['png', 'webp', 'jpeg', 'close'].includes(scenario);
     if (success) {
@@ -67,8 +69,11 @@ for (const scenario of ['png', 'webp', 'jpeg', 'mime-fallback', 'null', 'invalid
         });
         expect(accepted.id).toBe(original.id); expect(accepted.url).not.toBe(original.url);
         expect(accepted.mime).toBe(`image/${format}`); expect(accepted.header).toMatchObject({ mime: accepted.mime, width: 128, height: 128 });
+        await openReferenceOptions(page, 0);
         await expect(page.getByLabel('Reference 1 alias', { exact: true })).toHaveValue('Main person');
         await expect(page.getByLabel('Reference 1 role', { exact: true })).toHaveValue('person');
+        await modal.locator('[data-close]').click();
+        await expect(modal).toBeHidden();
         const ownership = await page.evaluate(() => (window as any).encodingOwnership());
         expect(ownership.revoked).toContain(original.url); expect(ownership.revoked).not.toContain(accepted.url);
         await page.getByRole('button', { name: 'Remove reference 1', exact: true }).click();
@@ -93,6 +98,7 @@ for (const scenario of ['png', 'webp', 'jpeg', 'mime-fallback', 'null', 'invalid
       const preserved = await page.evaluate(async url => Array.from(new Uint8Array(await (await fetch(url)).arrayBuffer())), original.url);
       expect(Buffer.from(preserved)).toEqual(bytes);
       await expect(card).toHaveAttribute('data-reference-id', original.id!);
+      await openReferenceOptions(page, 0);
       await expect(page.getByLabel('Reference 1 alias', { exact: true })).toHaveValue('Main person');
     }
   });

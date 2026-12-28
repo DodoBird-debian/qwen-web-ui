@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { openTab, setPersistence } from "./_ribbon";
 
 async function setup(page: Page) {
   await page.route("**/config.json", route => route.fulfill({ json: {
@@ -25,18 +26,22 @@ test("model switching locks only Turbo, preserves base steps, imports and grid c
   await expect(page.locator("#connection-label")).toHaveText("turbo-node");
   await expect(page.locator("#steps")).toHaveValue("8");
   await expect(page.locator("#steps")).not.toBeEditable();
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("grid");
   await expect(page.locator("#grid-x")).toHaveValue("seed");
   await expect(page.locator('#grid-x option[value="steps"]')).toHaveAttribute("disabled", "");
   await page.locator("#json-upload").setInputFiles({ name: "base.json", mimeType: "application/json",
     buffer: Buffer.from(JSON.stringify({ input: { prompt: "Imported image", num_inference_steps: 40 } })) });
+  await openTab(page, "generation");
   await expect(page.locator("#steps")).toHaveValue("8");
+  await openTab(page, "technicals");
   await page.locator("#reset-settings").click();
+  await openTab(page, "generation");
   await expect(page.locator("#steps")).toHaveValue("8");
   await switchModel(page, "base");
   await expect(page.locator("#steps")).toBeEditable();
   await expect(page.locator("#steps")).toHaveValue("40");
+  await openTab(page, "grid");
   await expect(page.locator('#grid-x option[value="steps"]')).not.toHaveAttribute("disabled");
   await expect(page.locator("#grid-x")).toHaveValue("steps");
 });
@@ -110,7 +115,7 @@ test("Turbo sends eight steps, uses its server default, and keeps existing resul
 
 test("optional persistence restores model and endpoints without storing keys", async ({ page }) => {
   await setup(page);
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await switchModel(page, "turbo", undefined, "private-turbo-key");
   const storage = await page.evaluate(() => JSON.stringify({ ...localStorage }));
   expect(storage).not.toContain("private-turbo-key");

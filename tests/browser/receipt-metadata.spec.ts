@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { setPersistence } from './_ribbon';
 
 async function setup(page: Page, scenario: string) {
   const requests: string[] = [];
@@ -12,7 +13,7 @@ async function setup(page: Page, scenario: string) {
       : route.fulfill({ status: 404, json: {} });
   });
   await page.goto('/');
-  await page.locator('#persist-browser').check();
+  await setPersistence(page, true);
   await expect(page.locator('#storage-mode-note')).toContainText('Saved in this browser');
   frames = await page.evaluate(async scenario => {
     const planPath = '/src/generation/plan.ts', runnerPath = '/src/generation/runner.ts', statePath = '/src/generation/series-checkpoint.ts',

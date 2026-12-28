@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
+import { openTab } from './_ribbon';
 
 for (const kind of ['single', 'series']) {
   test(`received-only ${kind} results offer byte download and local recovery without generating again`, async ({ page }) => {
@@ -32,9 +33,13 @@ for (const kind of ['single', 'series']) {
     await page.locator('#prompt').fill('A cup');
     await page.locator('#seed').fill('42');
     await page.locator('#width').fill('256'); await page.locator('#height').fill('256');
-    await page.locator('#run-options > summary').click();
+    await openTab(page, 'grid');
     await page.locator('#run-kind').selectOption(kind);
-    if (kind === 'series') { await page.locator('#series-total').fill('1'); await page.locator('#series-batch').selectOption('1'); }
+    if (kind === 'series') {
+      await openTab(page, 'generation');
+      await page.locator('#series-total').fill('1');
+      await page.locator('#series-batch').selectOption('1');
+    }
     await expect(page.locator('#generate')).toBeEnabled(); await page.locator('#generate').click();
     const card = page.locator('.result-card').filter({ hasText: 'Seed 42' });
     await expect(card).toContainText('generated and received');

@@ -1,4 +1,13 @@
 import { test, expect, type Page } from "@playwright/test";
+import {
+  openJobHistory,
+  openReferenceOptions,
+  openSavedProjects,
+  openTab,
+  saveProjectLocally,
+  selectEditMode,
+  setPersistence,
+} from "./_ribbon";
 
 async function png(
   page: Page,
@@ -20,7 +29,7 @@ async function png(
   );
 }
 async function connect(page: Page) {
-  await page.getByRole("button", { name: "Connect RunPod" }).click();
+  await page.locator("#connection-open").click();
   await page.locator("#endpoint-id").fill("mock-endpoint");
   await page.locator("#api-key").fill("fake-test-key");
   await page.locator("#connection-form button[type=submit]").click();
@@ -98,12 +107,12 @@ test("desktop/mobile controls, connection, exact seed transport, completed resul
     JSON.stringify({ ...localStorage }),
   );
   expect(storage).not.toContain("fake-test-key");
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
-  await page.locator("#save-project").click();
+  await saveProjectLocally(page);
   await expect(page.locator("#toast")).toContainText("Project saved");
   await page.reload();
-  await page.locator("#project-open").click();
+  await openSavedProjects(page);
   await page.getByRole("button", { name: "Open", exact: true }).click();
   await expect(page.locator("#prompt")).toHaveValue("A small ceramic fox");
   await page.setViewportSize({ width: 390, height: 844 });
@@ -140,14 +149,13 @@ test("references insert at caret and follow their image when reordered", async (
   await page
     .locator(".reference-card")
     .first()
-    .getByRole("button", { name: "Insert ↗", exact: true })
+    .getByRole("button", { name: "Insert <image1>", exact: true })
     .click();
   await expect(page.locator("#prompt")).toHaveValue("Use <image1>");
-  await page.getByLabel("More actions for reference 1").click();
+  await openReferenceOptions(page, 0);
   await page
-    .locator(".reference-card")
-    .first()
-    .getByTitle("Move reference down")
+    .locator("#content-dialog")
+    .getByRole("button", { name: "Move reference 1 down", exact: true })
     .click();
   await expect(page.locator("#prompt")).toHaveValue("Use <image2>");
   await page.locator("#request-preview").click();
@@ -189,14 +197,16 @@ for (const compressed of [false, true]) {
         });
     });
     await connect(page);
-    await page.locator("[data-mode=inpaint]").click();
+    await selectEditMode(page, "inpaint");
     await page.locator("#source-upload").setInputFiles({
       name: "source.png",
       mimeType: "image/png",
       buffer: Buffer.from(original, "base64"),
     });
+    await openTab(page, "generation");
     await page.locator("#width").fill("512");
     await page.locator("#height").fill("512");
+    await openTab(page, "edit");
     await page.locator("#crop-mask").uncheck();
     await page.locator("#prompt").fill("Make a small orange patch");
     const mask = page.locator(".mask-layer");
@@ -274,14 +284,16 @@ for (const compressed of [false, true]) {
         });
     });
     await connect(page);
-    await page.locator("[data-mode=inpaint]").click();
+    await selectEditMode(page, "inpaint");
     await page.locator("#source-upload").setInputFiles({
       name: "source.png",
       mimeType: "image/png",
       buffer: Buffer.from(original, "base64"),
     });
+    await openTab(page, "generation");
     await page.locator("#width").fill("512");
     await page.locator("#height").fill("512");
+    await openTab(page, "edit");
     await page.locator("#crop-mask").check();
     await page.locator("#prompt").fill("Make a small orange patch");
     const mask = page.locator(".mask-layer");
@@ -390,7 +402,6 @@ test("separate output jobs submit explicit consecutive seeds with integer wrap",
   await page.locator("#width").fill("512");
   await page.locator("#height").fill("512");
   await page.locator("#seed").fill("9223372036854775807");
-  await page.locator("#run-options > summary").click();
   await page.locator("#image-count").selectOption("3");
   await page.locator("#separate-jobs").check();
   await expect(page.locator("#generate")).toBeEnabled();
@@ -406,7 +417,7 @@ test("separate output jobs submit explicit consecutive seeds with integer wrap",
   expect(
     submissions.every((body) => JSON.parse(body).input.num_images === 1),
   ).toBe(true);
-  await page.locator("#history-open").click();
+  await openJobHistory(page);
   await expect(page.locator(".history-item")).toHaveCount(3);
 });
 

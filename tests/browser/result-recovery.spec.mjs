@@ -94,14 +94,19 @@ async function openPage(fixtureState, init) {
   await expect(page.locator("#connection-dot")).toHaveClass(/connected/);
   return page;
 }
+async function openTab(page, tab) {
+  await page.locator(`.office-tab[data-tab="${tab}"]`).click();
+  await expect(page.locator(`#panel-${tab}`)).toHaveClass(/\bactive\b/);
+}
 async function persist(page) {
+  await openTab(page, "projects");
   await page.locator("#persist-browser").check();
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
 }
 async function configureRun(page, { count = 1, batch, seed = 42 } = {}) {
-  const options = page.locator("#run-options");
-  if (!await options.evaluate(el => el.open)) await options.locator("summary").click();
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption(batch ? "series" : "single");
+  await openTab(page, "generation");
   if (batch) {
     await page.locator("#series-total").fill(String(count));
     await page.locator("#series-batch").selectOption(String(batch));
@@ -124,7 +129,9 @@ async function confirmSeriesAction(fixtureState, page, selector, expectedText) {
   } finally { fixtureState.expectedConfirmation = undefined; }
 }
 async function manualResume(page, id) {
+  await openTab(page, "projects");
   await page.locator("#history-open").click();
+  await expect(page.locator("#content-dialog")).toBeVisible();
   await page.locator("#manual-job-id").fill(id);
   await page.locator(".resume-manual").getByRole("button", { name: "Resume polling" }).click();
   await expect(page.locator("#content-dialog")).toBeHidden();
@@ -537,6 +544,7 @@ async function lostSingleReceipt(fixtureState) {
   assert.equal(await diskJob(first, "job-1"), null);
   await first.close();
   const fresh = await openPage(fixtureState);
+  await openTab(fresh, "projects");
   await expect(fresh.locator("#persist-browser")).toBeChecked();
   await configureRun(fresh);
   await expect(fresh.locator("#generate")).toBeDisabled();

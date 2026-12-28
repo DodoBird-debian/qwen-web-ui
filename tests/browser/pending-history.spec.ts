@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { openJobHistory, openTab, setPersistence } from './_ribbon';
 
 for (const scenario of ['one-current', 'multiple-history', 'mixed-history', 'permanent-expired', 'legacy-history']) {
   test(`received-only recovery stays visible, retains bytes and avoids refetch: ${scenario}`, async ({ page }) => {
@@ -12,7 +13,7 @@ for (const scenario of ['one-current', 'multiple-history', 'mixed-history', 'per
       polls++;
       return expired ? route.fulfill({ status: 404, json: {} }) : route.fulfill({ json: { id: 'received', status: 'COMPLETED', output: { images } } });
     });
-    await page.goto('/'); await page.locator('#persist-browser').check();
+    await page.goto('/'); await setPersistence(page, true);
     await expect(page.locator('#storage-mode-note')).toContainText('Saved in this browser');
     const count = scenario === 'one-current' ? 1 : 2;
     images = await page.evaluate(({ count, mixed }) => {
@@ -33,9 +34,10 @@ for (const scenario of ['one-current', 'multiple-history', 'mixed-history', 'per
       }) as typeof createImageBitmap;
       return images;
     }, { count, mixed: scenario === 'mixed-history' });
+    await openTab(page, 'generation');
     await page.locator('#prompt').fill('Received image recovery'); await page.locator('#seed').fill('42');
     await page.locator('#width').fill('256'); await page.locator('#height').fill('256');
-    await page.locator('#run-options > summary').click(); await page.locator('#image-count').selectOption(String(count));
+    await page.locator('#image-count').selectOption(String(count));
     await expect(page.locator('#generate')).toBeEnabled(); await page.locator('#generate').click();
     await expect(page.locator('#generation-state')).toHaveText('Received images need decoding');
     await expect(page.locator('#check-generation')).toHaveText('Retry decoding received images');
@@ -80,7 +82,7 @@ for (const scenario of ['one-current', 'multiple-history', 'mixed-history', 'per
           return Reflect.apply(getAll, this, args);
         };
       });
-      await page.locator('#history-open').click();
+      await openJobHistory(page);
       const row = page.locator('#content-dialog .history-item').filter({ hasText: 'received' });
       await expect(row.getByRole('button', { name: scenario === 'legacy-history' ? 'Check saved results' : 'View results', exact: true })).toBeEnabled();
       if (scenario !== 'legacy-history') await expect(row).toContainText('Received images need decoding');
@@ -155,7 +157,7 @@ test('local decode and missing-sibling retrieval stay separate explicit actions'
   });
   await page.locator('#prompt').fill('Recover two received images'); await page.locator('#seed').fill('42');
   await page.locator('#width').fill('256'); await page.locator('#height').fill('256');
-  await page.locator('#run-options > summary').click(); await page.locator('#image-count').selectOption('2');
+  await page.locator('#image-count').selectOption('2');
   await expect(page.locator('#generate')).toBeEnabled(); await page.locator('#generate').click();
   await expect(page.locator('#check-generation')).toHaveText('Retry decoding received images');
   await page.evaluate(() => { (window as any).allowPendingDecode = true; });

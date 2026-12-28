@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import defaults from "../../public/config.json" with { type: "json" };
+import { openTab, setPersistence } from "./_ribbon";
 
 async function slide(page: Page, selector: string, value: number) {
   await page.locator(selector).evaluate((element: HTMLInputElement, next) => {
@@ -41,13 +42,13 @@ test("GPU profile preset sync, dialog/inline reset, memory-details stability, an
   await page.goto("/");
   await expect(page.locator("#connection-dot")).toHaveClass(/connected/);
 
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText(
     "Saved in this browser",
   );
 
-  // 1. Open Technical details -> Endpoint default 48 GiB, reset button hidden.
-  await page.locator(".technical-details > summary").click();
+  // 1. Open Size & VRAM tab -> Endpoint default 48 GiB, reset button hidden.
+  await openTab(page, "vram");
   await expect(page.locator("#gpu-inline-capacity")).toHaveValue("48");
   await expect(page.locator("#gpu-profile-note")).toContainText(
     "Endpoint default: 48 GiB",
@@ -129,7 +130,9 @@ test("GPU profile preset sync, dialog/inline reset, memory-details stability, an
   await page.locator("#prompt").fill("A sunlit ceramic bowl on linen");
   await expect(memoryDetails).toHaveAttribute("open", "");
 
+  await openTab(page, "generation");
   await page.locator("#width").fill("1280");
+  await openTab(page, "vram");
   await expect(memoryDetails).toHaveAttribute("open", "");
 
   await slide(page, "#safety-adder", 5);
@@ -137,6 +140,7 @@ test("GPU profile preset sync, dialog/inline reset, memory-details stability, an
   await expect(memoryDetails).toHaveAttribute("open", "");
 
   // 8. Toggle Transparent background ON -> #output-budget mentions PNG/WebP alpha without JPEG fallback.
+  await openTab(page, "generation");
   await page.locator("#transparent").check();
   await expect(page.locator("#output-budget")).toContainText("PNG/WebP alpha");
   await expect(page.locator("#output-budget")).toContainText(
@@ -175,7 +179,7 @@ test("resetting GPU profile clears stale customValidity on #gpu-inline-capacity"
   await page.goto("/");
   await expect(page.locator("#connection-dot")).toHaveClass(/connected/);
 
-  await page.locator(".technical-details > summary").click();
+  await openTab(page, "vram");
   await page.locator("#gpu-inline-capacity").fill("32");
   await expect(page.locator("#gpu-profile-reset")).toBeVisible();
 

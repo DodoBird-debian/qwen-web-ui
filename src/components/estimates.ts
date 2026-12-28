@@ -29,9 +29,9 @@ function memoryBar(
     node("span", "", label),
     node("strong", "mono", gibLabel(raw + safety)),
   );
-  const track = node("div", "vram-track"),
-    base = node("span", "vram-base"),
-    buffer = node("span", "vram-safety");
+  const track = node("div", "vram-track");
+  const base = node("span", "vram-base");
+  const buffer = node("span", "vram-safety");
   track.setAttribute("role", "img");
   track.setAttribute(
     "aria-label",
@@ -42,7 +42,7 @@ function memoryBar(
   buffer.style.width = `${Math.max(0, Math.min(100 - basePercent, (safety / capacity) * 100))}%`;
   track.append(base, buffer);
   root.append(heading, track);
-  if (raw + safety > capacity)
+  if (raw + safety > capacity) {
     root.append(
       node(
         "small",
@@ -50,6 +50,7 @@ function memoryBar(
         `${gibLabel(raw + safety - capacity)} over capacity`,
       ),
     );
+  }
   return root;
 }
 
@@ -63,10 +64,11 @@ export function renderEstimates(
   const previewCount = Number(
     $<HTMLSelectElement>("#batch-preview-count").value,
   );
-  const preview = batches[previewCount - 1],
-    current = batches[(separateJobs ? 1 : input.num_images) - 1];
-  const memory = preview.memory,
-    container = $("#memory-estimate");
+  const preview = batches[previewCount - 1];
+  const current = batches[(separateJobs ? 1 : input.num_images) - 1];
+  const memory = preview.memory;
+  const container = $("#memory-estimate");
+
   const actualRoute: GenerationRoute =
     separateJobs && current.route !== "over-capacity"
       ? "separate-jobs"
@@ -75,75 +77,111 @@ export function renderEstimates(
     actualRoute === "parallel"
       ? current.memory.safeParallelPeak
       : current.memory.safePeak;
-  const existing = container.querySelector<HTMLDetailsElement>(".memory-details");
-  const detailsOpen = existing ? existing.open : container.dataset.detailsOpen === "true";
-  container.replaceChildren();
-  container.append(
-    node("p", "vram-caption", "Current request · buffered peak"),
-  );
-  const total = node("div", "memory-total");
-  total.append(
-    node("strong", "", (actualPeak / GiB).toFixed(1)),
-    node("span", "", `GiB / ${profile.gpuGiB}`),
-  );
-  container.append(total);
-  const actualPhases = actualRoute === "parallel" ? current.memory.parallel : current.memory.sequential;
-  const peakPhase = actualPhases.reduce((a, b) => b.bytes > a.bytes ? b : a);
-  const phaseIndex = actualPhases.indexOf(peakPhase);
-  const phaseTensors = actualRoute === "parallel" ? current.memory.batchTensors : current.memory.tensors;
-  container.append(node("p", "subtle vram-breakdown",
-    `${peakPhase.name}: ${gibLabel(phaseTensors[peakPhase.name])} worker tensors + ${gibLabel(current.memory.placement[phaseIndex])} weights + ${gibLabel(current.memory.safetyBytes)} extra safety.`));
-  const actual = node(
-    "div",
-    "route-label actual-route",
-    `Current request: ${routeLabel(actualRoute)}`,
-  );
-  actual.dataset.route = actualRoute;
-  container.append(
-    actual,
-    node("p", "subtle vram-route-reason", routeReason(actualRoute)),
-  );
-  container.append(
-    node(
-      "div",
-      "vram-preview-title",
-      `${previewCount}× preview · same ${profile.gpuGiB} GiB GPU`,
-    ),
-  );
-  container.append(
-    memoryBar(
-      "Sequential · 1× at a time",
-      memory.peak,
-      memory.safetyBytes,
-      profile.gpuGiB * GiB,
-      "sequential",
-    ),
-  );
-  container.append(
-    memoryBar(
-      `Parallel · ${previewCount}× physical batch`,
-      memory.parallelPeak,
-      memory.safetyBytes,
-      profile.gpuGiB * GiB,
-      "parallel",
-    ),
-  );
-  const legend = node("div", "vram-legend");
-  legend.append(
-    node("span", "legend-sequential", "Sequential"),
-    node("span", "legend-parallel", "Parallel"),
-    node("span", "legend-safety", `+${profile.safetyGiB} GiB safety`),
-  );
-  container.append(legend);
-  const predicted = node(
-    "div",
-    "route-label preview-route",
-    `${previewCount}× preview: ${routeLabel(preview.route)}`,
-  );
-  predicted.dataset.route = preview.route;
-  predicted.title = routeReason(preview.route);
-  container.append(predicted);
 
+  const capacityBytes = profile.gpuGiB * GiB;
+  const actualGiB = actualPeak / GiB;
+  const pct = capacityBytes > 0 ? (actualPeak / capacityBytes) * 100 : 0;
+  const headroomGiB = profile.gpuGiB - actualGiB;
+
+  const actualPhases =
+    actualRoute === "parallel"
+      ? current.memory.parallel
+      : current.memory.sequential;
+  const peakPhase = actualPhases.reduce((a, b) => (b.bytes > a.bytes ? b : a));
+  const phaseIndex = actualPhases.indexOf(peakPhase);
+  const phaseTensors =
+    actualRoute === "parallel"
+      ? current.memory.batchTensors
+      : current.memory.tensors;
+
+  const weightsBytes = current.memory.placement[phaseIndex];
+  const tensorsBytes = phaseTensors[peakPhase.name];
+  const safetyBytes = current.memory.safetyBytes;
+
+  // Update the live VRAM tab badge in the MS Office Title Bar
+  const vramBadge = document.querySelector("#vram-tab-badge");
+  if (vramBadge) {
+    vramBadge.textContent = `${actualGiB.toFixed(1)} / ${profile.gpuGiB} GiB`;
+  }
+
+  const existing = container.querySelector<HTMLDetailsElement>(".memory-details");
+  const detailsOpen = existing
+    ? existing.open
+    : container.dataset.detailsOpen === "true";
+
+  container.replaceChildren();
+
+  const box = node("div", "vram-meter-box");
+
+  // Top row: 18px bold peak + blue/ink route pill
+  const topRow = node("div", "vram-top-row");
+  const bigNum = node("div", "vram-big-num");
+  bigNum.textContent = `${actualGiB.toFixed(2)} GiB `;
+  bigNum.append(
+    node(
+      "span",
+      "",
+      `/ ${profile.gpuGiB.toFixed(2)} GiB buffered peak (${pct.toFixed(1)}%)`,
+    ),
+  );
+
+  const routeBadge = node("div", "vram-route-badge actual-route");
+  routeBadge.dataset.route = actualRoute;
+  const fitsText =
+    headroomGiB >= 0
+      ? `Fits (+${headroomGiB.toFixed(2)} GiB)`
+      : `Over by ${Math.abs(headroomGiB).toFixed(2)} GiB`;
+  routeBadge.textContent = `${routeLabel(actualRoute)} · ${fitsText}`;
+  routeBadge.title = routeReason(actualRoute);
+  topRow.append(bigNum, routeBadge);
+  box.append(topRow);
+
+  // 12px 3-segment bar: Weights (#111) + Worker tensors (#1D4ED8) + Safety (#3B82F6 @ 45%)
+  const track = node("div", "vram-bar-track");
+  track.setAttribute("role", "img");
+  track.setAttribute(
+    "aria-label",
+    `Peak VRAM ${actualGiB.toFixed(2)} GiB of ${profile.gpuGiB} GiB: ${gibLabel(weightsBytes)} weights, ${gibLabel(tensorsBytes)} worker tensors, ${gibLabel(safetyBytes)} safety`,
+  );
+  const wPct = Math.min(100, (weightsBytes / capacityBytes) * 100);
+  const tPct = Math.min(100 - wPct, (tensorsBytes / capacityBytes) * 100);
+  const sPct = Math.max(0, Math.min(100 - wPct - tPct, (safetyBytes / capacityBytes) * 100));
+
+  const segW = node("div", "vram-seg-weights");
+  segW.style.width = `${wPct}%`;
+  segW.title = `Weights: ${gibLabel(weightsBytes)}`;
+
+  const segT = node("div", "vram-seg-tensors");
+  segT.style.width = `${tPct}%`;
+  segT.title = `Worker tensors (${peakPhase.name}): ${gibLabel(tensorsBytes)}`;
+
+  const segS = node("div", "vram-seg-safety");
+  segS.style.width = `${sPct}%`;
+  segS.title = `Extra safety buffer: ${gibLabel(safetyBytes)}`;
+
+  track.append(segW, segT, segS);
+  box.append(track);
+
+  // Legend row
+  const legend = node("div", "vram-legend");
+  const makeLegendItem = (color: string, label: string, opacity = "1") => {
+    const span = node("span");
+    const dot = node("i", "legend-dot");
+    dot.style.background = color;
+    dot.style.opacity = opacity;
+    span.append(dot, document.createTextNode(label));
+    return span;
+  };
+  const payloadText = document.querySelector("#payload-value")?.textContent || "0.00 / 10 MB";
+  legend.append(
+    makeLegendItem("#111111", `Weights: ${gibLabel(weightsBytes)}`),
+    makeLegendItem("var(--blue-600)", `Tensors (${peakPhase.name}): ${gibLabel(tensorsBytes)}`),
+    makeLegendItem("var(--blue-400)", `Safety: +${gibLabel(safetyBytes)}`, "0.5"),
+    node("span", "vram-payload-chip", `Payload: ${payloadText}`),
+  );
+  box.append(legend);
+
+  // Expandable full breakdown (1-4x batch comparison, phase placement, worker tensors, output budget & profile note)
   const details = node("details", "memory-details");
   details.open = detailsOpen;
   container.dataset.detailsOpen = String(detailsOpen);
@@ -151,10 +189,40 @@ export function renderEstimates(
     if (details.isConnected)
       container.dataset.detailsOpen = String(details.open);
   });
-  details.append(node("summary", "", "Compare 1–4 images & phase peaks"));
+  details.append(
+    node(
+      "summary",
+      "",
+      `Compare 1–4× batches, phase peaks & output budget (${previewCount}× preview: ${routeLabel(preview.route)})`,
+    ),
+  );
+
+  const detailsBody = node("div", "memory-details-body");
+
+  // Preview comparison bars
+  const barsCol = node("div", "ribbon-col");
+  barsCol.append(
+    memoryBar(
+      "Sequential · 1× at a time",
+      memory.peak,
+      memory.safetyBytes,
+      capacityBytes,
+      "sequential",
+    ),
+    memoryBar(
+      `Parallel · ${previewCount}× physical batch`,
+      memory.parallelPeak,
+      memory.safetyBytes,
+      capacityBytes,
+      "parallel",
+    ),
+  );
+  detailsBody.append(barsCol);
+
+  // 1-4x batch table
   const comparison = node("table", "batch-comparison");
   comparison.innerHTML =
-    "<caption>Buffered physical batch estimates</caption><thead><tr><th>Batch</th><th>Peak</th><th>Estimated route</th></tr></thead>";
+    "<caption>Buffered physical batch estimates</caption><thead><tr><th>Batch</th><th>Peak</th><th>Route</th></tr></thead>";
   const rows = node("tbody");
   for (const batch of batches) {
     const row = node("tr");
@@ -167,44 +235,56 @@ export function renderEstimates(
     rows.append(row);
   }
   comparison.append(rows);
-  details.append(comparison);
+  detailsBody.append(comparison);
+
+  // Phase placement table
   const phases = node("table", "batch-comparison phase-comparison");
-  phases.innerHTML = `<caption>Worker phase placement + request tensors + extra safety</caption><thead><tr><th>Phase</th><th>Sequential</th><th>${previewCount}× parallel</th></tr></thead>`;
+  phases.innerHTML = `<caption>Phase placement + tensors + safety</caption><thead><tr><th>Phase</th><th>Seq</th><th>${previewCount}× par</th></tr></thead>`;
   const phaseRows = node("tbody");
   memory.sequential.forEach((phase, index) => {
     const row = node("tr");
-    row.title = `${gibLabel(memory.placement[index])} model weights + ${gibLabel(memory.tensors[phase.name])} request tensors + ${gibLabel(memory.safetyBytes)} extra safety`;
+    row.title = `${gibLabel(memory.placement[index])} weights + ${gibLabel(memory.tensors[phase.name])} tensors + ${gibLabel(memory.safetyBytes)} safety`;
     row.append(
       node("th", "", phase.name),
       node("td", "mono", gibLabel(phase.bytes + memory.safetyBytes)),
-      node(
-        "td",
-        "mono",
-        gibLabel(memory.parallel[index].bytes + memory.safetyBytes),
-      ),
+      node("td", "mono", gibLabel(memory.parallel[index].bytes + memory.safetyBytes)),
     );
     phaseRows.append(row);
   });
   phases.append(phaseRows);
-  details.append(phases);
+  detailsBody.append(phases);
+
+  // Worker tensor table
   const tensorTable = node("table", "batch-comparison worker-tensors");
-  tensorTable.innerHTML = "<caption>Worker log values · request tensors before weights and extra safety</caption><thead><tr><th>Phase</th><th>Sequential</th><th>Batch</th></tr></thead>";
+  tensorTable.innerHTML =
+    "<caption>Worker log tensors (before weights & safety)</caption><thead><tr><th>Phase</th><th>Seq</th><th>Batch</th></tr></thead>";
   const tensorRows = node("tbody");
   for (const phase of memory.sequential) {
     const row = node("tr");
-    row.append(node("th", "", phase.name), node("td", "mono", gibLabel(memory.tensors[phase.name])),
-               node("td", "mono", gibLabel(memory.batchTensors[phase.name])));
+    row.append(
+      node("th", "", phase.name),
+      node("td", "mono", gibLabel(memory.tensors[phase.name])),
+      node("td", "mono", gibLabel(memory.batchTensors[phase.name])),
+    );
     tensorRows.append(row);
   }
   tensorTable.append(tensorRows);
-  details.append(tensorTable);
-  details.append(
+  detailsBody.append(tensorTable);
+
+  const metaFooter = node("div", "vram-meta-footer");
+  const profileNote = document.querySelector("#gpu-profile-note")?.textContent || "";
+  metaFooter.append(
+    node("div", "output-warning", `Output · ${current.output.message}`),
     node(
-      "p",
-      "subtle",
-      `KV ${gibLabel(memory.kv)} per image / ${gibLabel(memory.parallelKv)} for ${previewCount}×. Reference tokens ${memory.imageTokens.toLocaleString()} · target ${memory.target.toLocaleString()}. ${profile.offload} offload. The flat safety addition is not multiplied by batch size. Shared weights mean total VRAM does not simply scale by four.`,
+      "div",
+      "",
+      `KV ${gibLabel(memory.kv)} / ${gibLabel(memory.parallelKv)} (${previewCount}×) · Ref tokens ${memory.imageTokens.toLocaleString()} · target ${memory.target.toLocaleString()} · ${profile.offload} offload.${profileNote ? ` ${profileNote}` : ""}`,
     ),
   );
-  container.append(details);
+  detailsBody.append(metaFooter);
+  details.append(detailsBody);
+  box.append(details);
+
+  container.append(box);
   $("#output-budget").textContent = `Output · ${current.output.message}`;
 }

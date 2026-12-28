@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openJobHistory } from './_ribbon';
 
 async function configure(page: Page) {
   await page.route('**/config.json', route => route.fulfill({ json: { endpointId: 'composite-fixture', serverAuth: true } }));
@@ -74,7 +75,7 @@ test('collects raw output after a composite failure, retries locally from histor
   expect(first.polls).toBe(1); expect(first.hasComposite).toBe(false); expect(first.error).toContain('Local composite failed');
   const unexpectedRequests: string[] = [];
   await page.route('**/api/runpod/**', route => { unexpectedRequests.push(route.request().url()); return route.abort(); });
-  await page.locator('#history-open').click();
+  await openJobHistory(page);
   await page.locator('.history-item').filter({ hasText: 'composite-fixture' }).getByRole('button', { name: 'View results' }).click();
   await page.getByRole('button', { name: 'Retry local composite', exact: true }).click();
   await expect(page.locator('.result-heading strong')).toHaveText('Local composite');
@@ -85,7 +86,7 @@ test('collects raw output after a composite failure, retries locally from histor
   // The preference is set by the real toggle in normal use. The module fixture
   // enabled storage directly, so enable its public mode again after reloading.
   await page.evaluate(async () => { const path = '/src/storage/db.ts'; await (await import(path)).setPersistence(true); });
-  await page.locator('#history-open').click();
+  await openJobHistory(page);
   await page.locator('.history-item').filter({ hasText: 'composite-fixture' }).getByRole('button', { name: 'View results' }).click();
   await expect(page.locator('.result-heading strong')).toHaveText('Local composite');
   expect(await inspect(page)).toEqual(recovered);

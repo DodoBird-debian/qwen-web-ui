@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { unzipSync, strFromU8 } from 'fflate';
 import fixture from '../fixtures/seed-wire.json' with { type: 'json' };
+import { openTab, setPersistence } from './_ribbon';
 
 for (const mode of ['series', 'grid']) {
   test(`exact maximum seeds preserve wire, job, pixel and ZIP identity in ${mode}`, async ({ page }, testInfo) => {
@@ -26,18 +27,20 @@ for (const mode of ['series', 'grid']) {
       return route.fulfill({ body: JSON.stringify(output).replace(/"seed":"(\d+)"/g, '"seed":$1'), contentType: 'application/json' });
     });
     await page.goto('/');
-    await page.locator('#persist-browser').check();
+    await setPersistence(page, true);
     await expect(page.locator('#storage-mode-note')).toContainText('Saved in this browser');
     pictures = await page.evaluate(() => Array.from({ length: 6 }, (_, i) => {
       const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
       const ctx = canvas.getContext('2d')!; ctx.fillStyle = `rgb(${i * 30},20,${255 - i * 30})`; ctx.fillRect(0, 0, 256, 256);
       return canvas.toDataURL().split(',')[1];
     }));
+    await openTab(page, 'generation');
     await page.locator('#prompt').fill('Exact identity fixture');
     await page.locator('#seed').fill(mode === 'series' ? '9223372036854775806' : '9223372036854775807');
     await page.locator('#width').fill('256'); await page.locator('#height').fill('256');
-    await page.locator('#run-options > summary').click(); await page.locator('#run-kind').selectOption(mode);
+    await openTab(page, 'grid'); await page.locator('#run-kind').selectOption(mode);
     if (mode === 'series') {
+      await openTab(page, 'generation');
       await page.locator('#series-total').fill('6'); await page.locator('#series-batch').selectOption('4');
     } else {
       await page.locator('#grid-x').selectOption('steps'); await page.locator('#grid-x-values').fill('20,40');

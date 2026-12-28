@@ -1,194 +1,229 @@
-.gpu-inline-controls {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 0;
-  margin-bottom: 10px;
-}
-.gpu-inline-controls .field {
-  margin-bottom: 10px;
-}
-.safety-control > span,
-.cfg-control > span {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-}
-.safety-control output,
-.cfg-control output {
-  color: #c5f16b;
-  font-variant-numeric: tabular-nums;
-}
-.field.safety-control input[type="range"],
-.field.cfg-control input[type="range"] {
-  height: 20px;
-  border: 0;
-  background: transparent;
-}
-.batch-preview-control {
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-.gpu-profile-status {
+/* ============================================================
+   HIGH-LEGIBILITY VRAM ESTIMATOR (24" 1080P)
+   ============================================================ */
+.vram-meter-box {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  justify-content: center;
   gap: 6px;
-  margin-bottom: 10px;
+  width: 100%;
+  min-width: 440px;
+  padding: 8px 14px;
+  background: var(--bg-page);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
 }
-.gpu-profile-status > p {
-  margin: 0;
+
+.vram-top-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
 }
-.vram-caption {
-  font-size: 9px;
-  color: #97a18f;
-  margin-bottom: 4px;
+
+.vram-big-num {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  letter-spacing: -0.02em;
 }
-.actual-route {
-  margin-top: 10px;
+
+.vram-big-num span {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink-muted);
 }
-.vram-route-reason {
-  font-size: 9px;
-  margin-bottom: 14px;
+
+.vram-route-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--blue-50);
+  color: var(--blue-600);
+  border: 1px solid var(--blue-100);
+  white-space: nowrap;
 }
-.vram-preview-title {
-  font-size: 10px;
-  color: #bdcbb2;
-  margin-bottom: 12px;
+
+.vram-route-badge[data-route="over-capacity"] {
+  background: var(--ink-primary);
+  color: #FFFFFF;
+  border-color: var(--ink-primary);
 }
+
+.vram-bar-track {
+  height: 12px;
+  width: 100%;
+  background: #E5E5E5;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+}
+
+.vram-seg-weights {
+  background: #111111;
+  height: 100%;
+  transition: width 0.16s ease;
+}
+
+.vram-seg-tensors {
+  background: var(--blue-600);
+  height: 100%;
+  transition: width 0.16s ease;
+}
+
+.vram-seg-safety {
+  background: var(--blue-400);
+  opacity: 0.45;
+  height: 100%;
+  transition: width 0.16s ease;
+}
+
+.vram-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.vram-legend-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Expandable Detailed VRAM Breakdown */
+.memory-details {
+  margin-top: 4px;
+  font-size: 11.5px;
+}
+
+.memory-details > summary {
+  cursor: pointer;
+  color: var(--ink-secondary);
+  font-weight: 500;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+}
+
+.memory-details > summary:hover {
+  color: var(--blue-600);
+}
+
+.memory-details-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-light);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
 .vram-comparison {
-  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
+
 .vram-bar-heading {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 9px;
-  color: #a8b79c;
+  font-size: 11px;
+  color: var(--ink-secondary);
 }
-.vram-bar-heading strong {
-  white-space: nowrap;
-  font-size: 10px;
-  font-weight: 500;
-}
-.vram-comparison.parallel .vram-bar-heading {
-  color: #a6c9e4;
-}
+
 .vram-track {
   height: 8px;
   width: 100%;
-  display: flex;
-  background: #30382c;
-  border-radius: 4px;
+  background: #E5E5E5;
+  border-radius: 999px;
   overflow: hidden;
-  margin-top: 7px;
-}
-.vram-track .vram-base {
-  display: block;
-  flex-shrink: 0;
-  height: 100%;
-  background: #b9d88a;
-}
-.parallel .vram-track {
-  background: #27323b;
-}
-.parallel .vram-base {
-  background: #8cbce0;
-}
-.vram-track .vram-safety {
-  display: block;
-  flex-shrink: 0;
-  height: 100%;
-  background: #e2bd75;
-}
-.vram-overflow {
-  display: block;
-  margin-top: 3px;
-  color: #edb183;
-  font-size: 9px;
-}
-.vram-legend {
   display: flex;
-  flex-wrap: wrap;
-  gap: 9px;
-  margin-bottom: 12px;
-  font-size: 8px;
-  color: #a4af9d;
 }
-.vram-legend span::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 4px;
-  border-radius: 2px;
-  background: #b9d88a;
+
+.vram-comparison.sequential .vram-base {
+  background: var(--ink-primary);
+  height: 100%;
 }
-.vram-legend .legend-parallel::before {
-  background: #8cbce0;
+
+.vram-comparison.parallel .vram-base {
+  background: var(--blue-600);
+  height: 100%;
 }
-.vram-legend .legend-safety::before {
-  background: #e2bd75;
+
+.vram-safety {
+  background: var(--blue-400);
+  opacity: 0.45;
+  height: 100%;
 }
-.actual-route[data-route="over-capacity"],
-.preview-route[data-route="over-capacity"] {
-  color: #f1bf98;
-  background: #3b2c22;
+
+.vram-overflow {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--danger-ink);
+  font-weight: 600;
 }
-.actual-route[data-route="parallel"],
-.preview-route[data-route="parallel"] {
-  color: #b5daf5;
-  background: #253440;
-}
+
 .batch-comparison {
   width: 100%;
   border-collapse: collapse;
-  margin: 12px 0;
-  font-size: 8px;
+  font-size: 11px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
 }
+
 .batch-comparison caption {
   text-align: left;
-  color: #9fb18e;
-  margin-bottom: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  margin-bottom: 4px;
 }
+
 .batch-comparison th,
 .batch-comparison td {
+  padding: 4px 7px;
+  border-bottom: 1px solid var(--border-light);
   text-align: left;
-  padding: 6px 3px;
-  vertical-align: top;
-  border-bottom: 1px solid #333d2d;
-  font-weight: 400;
 }
-.batch-comparison thead th {
-  color: #a5b497;
+
+.batch-comparison tr.selected {
+  background: var(--blue-50);
+  color: var(--blue-600);
+  font-weight: 600;
 }
-.batch-comparison tbody th {
-  color: #b7c9a4;
+
+.vram-meta-footer {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-muted);
 }
-.batch-comparison td {
-  color: #a4b397;
-}
-.batch-comparison .mono {
-  white-space: nowrap;
-  font-size: 8px;
-}
-.batch-comparison .selected {
-  background: #283420;
-}
-.phase-comparison tbody th {
-  text-transform: capitalize;
-}
-@media (max-width: 900px) {
-  .gpu-inline-controls {
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-  }
-}
-@media (max-width: 600px) {
-  .batch-comparison {
-    font-size: 10px;
-  }
-  .batch-comparison .mono {
-    font-size: 10px;
-  }
+
+.output-warning {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
 }

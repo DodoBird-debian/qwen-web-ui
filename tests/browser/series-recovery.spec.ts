@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { setPersistence } from './_ribbon';
 
 async function configure(page: Page, requests: string[]) {
   await page.route('**/config.json', route => route.fulfill({ json: { endpointId: 'series-proof', serverAuth: true } }));
@@ -8,7 +9,7 @@ async function configure(page: Page, requests: string[]) {
 }
 
 async function fixture(page: Page, stale: string, full: boolean, grid = false) {
-  await page.locator('#persist-browser').check();
+  await setPersistence(page, true);
   await expect(page.locator('#storage-mode-note')).toContainText('Saved in this browser');
   return page.evaluate(async ({ stale, full, grid }) => {
     const planPath = '/src/generation/plan.ts', runnerPath = '/src/generation/runner.ts',

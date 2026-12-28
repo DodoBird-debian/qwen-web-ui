@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openTab, setPersistence } from './_ribbon';
 
 async function reopen(page: Page) {
   const panel = page.locator('#saved-series');
@@ -34,15 +35,16 @@ for (const failed of [false, true]) {
             reason: !i ? 'returned' : n === 1 ? 'encoding_failed' : 'not_generated' })) } }),
       } } });
     });
-    await page.goto('/'); await page.locator('#persist-browser').check();
+    await page.goto('/'); await setPersistence(page, true);
     await expect(page.locator('#storage-mode-note')).toContainText('Saved in this browser');
     png = await page.evaluate(() => {
       const c = document.createElement('canvas'); c.width = c.height = 256;
       c.getContext('2d')!.fillRect(0, 0, 256, 256); return c.toDataURL().split(',')[1];
     });
+    await openTab(page, 'generation');
     await page.locator('#prompt').fill('Saved original comparison'); await page.locator('#seed').fill('42');
     await page.locator('#width').fill('256'); await page.locator('#height').fill('256');
-    await page.locator('#run-options > summary').click(); await page.locator('#run-kind').selectOption('grid');
+    await openTab(page, 'grid'); await page.locator('#run-kind').selectOption('grid');
     await page.locator('#grid-x').selectOption('seed'); await page.locator('#grid-x-values').fill('42,43');
     await page.locator('#grid-y').selectOption('cfg'); await page.locator('#grid-y-values').fill('1,2,3');
     await page.locator('#grid-batch').selectOption('4'); await page.locator('#generate').click();

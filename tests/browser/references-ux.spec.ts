@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openReferenceOptions } from "./_ribbon";
 
 async function generateNoisyPng(
   page: Page,
@@ -116,14 +117,16 @@ test("P2-1: batch auto-fit reduces oversized references under 10 MB while preser
   await expect(page.locator("#validation")).not.toBeEmpty();
   await expect(page.locator("#generate")).toBeDisabled();
 
-  // Set custom alias and role on the transparent reference (index 0).
+  // Set custom alias and role on the transparent reference (index 0) via the options modal.
+  await openReferenceOptions(page, 0);
   const aliasInput = page.getByLabel("Reference 1 alias", { exact: true });
   await aliasInput.fill("hero");
   await aliasInput.press("Tab");
-  await page.getByLabel("More actions for reference 1", { exact: true }).click();
   await page.getByLabel("Reference 1 role", { exact: true }).selectOption("person");
   await expect(aliasInput).toHaveValue("hero");
   await expect(page.getByLabel("Reference 1 role", { exact: true })).toHaveValue("person");
+  await page.locator("#content-dialog [data-close]").click();
+  await expect(page.locator("#content-dialog")).toBeHidden();
 
   // Run batch auto-fit.
   await page.locator("#auto-fit-references").click();
@@ -133,8 +136,11 @@ test("P2-1: batch auto-fit reduces oversized references under 10 MB while preser
   await expect(page.locator("#generate")).toBeEnabled();
 
   // Custom alias and role remain intact after auto-fit.
+  await openReferenceOptions(page, 0);
   await expect(page.getByLabel("Reference 1 alias", { exact: true })).toHaveValue("hero");
   await expect(page.getByLabel("Reference 1 role", { exact: true })).toHaveValue("person");
+  await page.locator("#content-dialog [data-close]").click();
+  await expect(page.locator("#content-dialog")).toBeHidden();
 
   // Submit to mocked /run endpoint and inspect the real UTF-8 serialized request body.
   await page.locator("#generate").click();
@@ -197,27 +203,38 @@ test("P2-2: surfaced up/down controls, HTML5 drag-and-drop splice reordering, an
   ]);
 
   const cards = page.locator("#references .reference-card");
+  const cardNames = () =>
+    cards.evaluateAll((els) =>
+      els.map((el) => el.querySelector<HTMLImageElement>("img")?.alt ?? ""),
+    );
   await expect(cards).toHaveCount(3);
-  await expect(cards.locator(".filename")).toHaveText(["A.png", "B.png", "C.png"]);
+  await expect.poll(cardNames).toEqual(["A.png", "B.png", "C.png"]);
 
   const prompt = page.locator("#prompt");
   await prompt.fill("Use <image1>, <image2>, and <image3>");
 
-  // Details panels start closed, yet move up/down buttons are directly visible.
-  await expect(page.locator("#references .reference-details[open]")).toHaveCount(0);
+  // Move up/down controls live in the reference options modal with boundary buttons disabled.
+  await openReferenceOptions(page, 0);
   const move1Up = page.locator('button[aria-label="Move reference 1 up"]');
   const move1Down = page.locator('button[aria-label="Move reference 1 down"]');
-  const move3Down = page.locator('button[aria-label="Move reference 3 down"]');
   await expect(move1Up).toBeVisible();
   await expect(move1Down).toBeVisible();
   await expect(move1Up).toBeDisabled();
-  await expect(move3Down).toBeDisabled();
 
   // Click Move reference 1 down: order becomes B.png, A.png, C.png and prompt remaps.
   await move1Down.click();
-  await expect(cards.locator(".filename")).toHaveText(["B.png", "A.png", "C.png"]);
-  await expect(cards.locator("strong")).toHaveText(["<image1>", "<image2>", "<image3>"]);
+  await expect(page.locator("#content-dialog")).toBeHidden();
+  await expect.poll(cardNames).toEqual(["B.png", "A.png", "C.png"]);
+  await expect(cards.locator(".ref-tag-badge")).toHaveText(["<image1>", "<image2>", "<image3>"]);
   await expect(prompt).toHaveValue("Use <image2>, <image1>, and <image3>");
+
+  // Last reference has Move down disabled in its options modal.
+  await openReferenceOptions(page, 2);
+  const move3Down = page.locator('button[aria-label="Move reference 3 down"]');
+  await expect(move3Down).toBeVisible();
+  await expect(move3Down).toBeDisabled();
+  await page.locator("#content-dialog [data-close]").click();
+  await expect(page.locator("#content-dialog")).toBeHidden();
 
   // Drag card index 0 (B.png) onto card index 2 (C.png) via HTML5 drag-and-drop.
   await page.evaluate(() => {
@@ -233,8 +250,8 @@ test("P2-2: surfaced up/down controls, HTML5 drag-and-drop splice reordering, an
   });
 
   // Splice insertion moves index 0 to index 2 -> A.png, C.png, B.png (NOT swap C.png, A.png, B.png).
-  await expect(cards.locator(".filename")).toHaveText(["A.png", "C.png", "B.png"]);
-  await expect(cards.locator("strong")).toHaveText(["<image1>", "<image2>", "<image3>"]);
+  await expect.poll(cardNames).toEqual(["A.png", "C.png", "B.png"]);
+  await expect(cards.locator(".ref-tag-badge")).toHaveText(["<image1>", "<image2>", "<image3>"]);
   // Prompt tags follow moved image IDs: A (<image2>-><image1>), B (<image1>-><image3>), C (<image3>-><image2>).
   await expect(prompt).toHaveValue("Use <image1>, <image3>, and <image2>");
 
@@ -253,6 +270,6 @@ test("P2-2: surfaced up/down controls, HTML5 drag-and-drop splice reordering, an
   }, pngD.toString("base64"));
 
   await expect(cards).toHaveCount(4);
-  await expect(cards.locator(".filename")).toHaveText(["A.png", "C.png", "B.png", "D.png"]);
-  await expect(cards.locator("strong")).toHaveText(["<image1>", "<image2>", "<image3>", "<image4>"]);
+  await expect.poll(cardNames).toEqual(["A.png", "C.png", "B.png", "D.png"]);
+  await expect(cards.locator(".ref-tag-badge")).toHaveText(["<image1>", "<image2>", "<image3>", "<image4>"]);
 });

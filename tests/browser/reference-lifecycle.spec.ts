@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { selectEditMode } from './_ribbon';
 
 for (const failure of ['error', 'abort', 'throw', 'bitmap', 'none']) {
   test(`reference URL ownership survives preparation ${failure}`, async ({ page }) => {
@@ -45,6 +46,8 @@ for (const failure of ['error', 'abort', 'throw', 'bitmap', 'none']) {
 test('concurrent reference drops cannot exceed the 8-reference inpaint cap', async ({ page }) => {
   await page.route('**/config.json', route => route.fulfill({ json: {} }));
   await page.goto('/');
+  // Switch to inpaint mode (2 reserved slots -> max 8 user references).
+  await selectEditMode(page, 'inpaint');
   const result = await page.evaluate(async () => {
     const canvas = document.createElement('canvas'); canvas.width = canvas.height = 16;
     const blob = await new Promise<Blob>(resolve => canvas.toBlob(value => resolve(value!)));
@@ -53,8 +56,6 @@ test('concurrent reference drops cannot exceed the 8-reference inpaint cap', asy
       for (let i = 0; i < count; i++) dt.items.add(new File([blob], `${prefix}-${i}.png`, { type: 'image/png' }));
       return dt;
     };
-    // Switch to inpaint mode (2 reserved slots -> max 8 user references).
-    document.querySelector<HTMLElement>('[data-mode="inpaint"]')!.click();
     const dropZone = document.querySelector<HTMLElement>('#drop-zone')!;
     // Fire two concurrent drops of 5 files each (5 <= 8 individually, 10 > 8 combined).
     const drop1 = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: makeBatch('a', 5) });

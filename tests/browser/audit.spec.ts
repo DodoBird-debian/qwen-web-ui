@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { openJobHistory, openTab, selectEditMode } from "./_ribbon";
 async function connect(page: Page) {
   await page.locator("#connection-open").click();
   await page.locator("#endpoint-id").fill("audit-endpoint");
@@ -127,7 +128,7 @@ test("series updates keep previous image nodes and URLs instead of decoding them
   await page.locator("#width").fill("512");
   await page.locator("#height").fill("512");
   await page.locator("#seed").fill("100");
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "generation");
   await page.locator("#image-count").selectOption("2");
   await page.locator("#separate-jobs").check();
   await expect(page.locator("#generate")).toBeEnabled();
@@ -180,7 +181,7 @@ test.describe("phone interaction", () => {
       });
     });
     await connect(page);
-    await page.locator("[data-mode=inpaint]").click();
+    await selectEditMode(page, "inpaint");
     await page
       .locator("#source-upload")
       .setInputFiles({
@@ -188,9 +189,11 @@ test.describe("phone interaction", () => {
         mimeType: "image/png",
         buffer: Buffer.from(image, "base64"),
       });
+    await openTab(page, "generation");
     await page.locator("#width").fill("512");
     await page.locator("#height").fill("512");
     await page.locator("#seed").fill("42");
+    await openTab(page, "edit");
     await page.locator("#crop-mask").uncheck();
     await page.locator("#prompt").fill("Change this patch");
     const mask = page.locator(".mask-layer");
@@ -233,9 +236,10 @@ test.describe("phone interaction", () => {
       ];
     });
     expect(pixels).toEqual([255, 0]);
+    await openTab(page, "generation");
     await page
       .getByRole("navigation", { name: "Workspace sections" })
-      .getByRole("button", { name: "Settings" })
+      .getByRole("button", { name: "Ribbon" })
       .tap();
     await expect(page.locator("#width")).toBeInViewport();
     for (const width of [360, 390, 844]) {
@@ -254,7 +258,7 @@ test.describe("phone interaction", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page
       .getByRole("navigation", { name: "Workspace sections" })
-      .getByRole("button", { name: "Workspace" })
+      .getByRole("button", { name: "Stage" })
       .tap();
     await expect(page.locator("#generate")).toBeEnabled();
     await page.locator("#generate").tap();
@@ -288,7 +292,7 @@ test("region metadata reuses prepared guides; returning feather to global invali
   });
   await page.goto("/");
   const image = await png(page);
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
   await page
     .locator("#source-upload")
     .setInputFiles({
@@ -390,7 +394,7 @@ test("upgrades v1 browser history and trims by metadata while retaining active j
   await expect(page.locator("#generate")).toBeEnabled();
   await page.locator("#generate").click();
   await expect(page.locator(".result-card")).toHaveCount(1);
-  await page.locator("#history-open").click();
+  await openJobHistory(page);
   await expect(page.locator(".history-item")).toHaveCount(3);
   const data = await page.evaluate(
     async () =>

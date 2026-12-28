@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { selectCreateMode, selectEditMode, setPersistence } from "./_ribbon";
 
 async function start(page: Page) {
   await page.route("**/config.json", route => route.fulfill({ json: { historyLimit: 1 } }));
@@ -40,15 +41,20 @@ test("image history survives menu changes, newer runs, retention limits and opt-
     await expect(page.locator("#generate")).toBeEnabled();
   }
   await expect(page.locator(".image-history-card")).toHaveCount(2);
-  for (const selector of ["[data-mode=inpaint]", "#open-outpaint", "[data-mode=edit]", "[data-mode=generate]"]) {
-    await page.locator(selector).click();
+  for (const switchMode of [
+    () => selectEditMode(page, "inpaint"),
+    () => selectEditMode(page, "outpaint"),
+    () => selectEditMode(page, "whole"),
+    () => selectCreateMode(page),
+  ]) {
+    await switchMode();
     await expect(page.locator("#image-history")).toBeVisible();
     await page.locator('[data-history-job="saved-1"]').click();
     await expect(page.locator(".result-seed")).toHaveText("Seed 42");
   }
   await page.locator("#history-current").click();
   await expect(page.locator(".result-seed")).toHaveText("Seed 43");
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#image-history-note")).toContainText("Browser storage enabled");
   await page.reload();
   await expect(page.locator(".image-history-card")).toHaveCount(2);
@@ -112,7 +118,6 @@ test("partial JPEG batches keep every received image, show omissions and never r
     } } });
   });
   await page.locator("#seed").fill("42");
-  await page.locator("#run-options > summary").click();
   await page.locator("#image-count").selectOption("4");
   await expect(page.locator("#generate")).toBeEnabled();
   await page.locator("#generate").click();
@@ -124,7 +129,7 @@ test("partial JPEG batches keep every received image, show omissions and never r
   await expect(page.locator(".result-card").nth(1)).toContainText("Image 2 · Seed 43");
   await expect(page.locator(".result-card").nth(2)).toContainText("Image 3");
   await expect(page.locator("#job-status")).toContainText("Completed");
-  await page.locator("[data-mode=inpaint]").click();
+  await selectEditMode(page, "inpaint");
   await page.locator('[data-history-job="partial"]').click();
   await expect(page.locator(".raw-variant img")).toHaveCount(2);
   expect(posts).toBe(1);

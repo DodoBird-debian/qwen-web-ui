@@ -23,5 +23,5 @@ export PATH
 cd "$project_dir"
 npm ci --no-audit --no-fund
 npm test
-npm run build
+NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=768" npm run build
 python3 deploy/lxc/activate.py --source "$project_dir" --settings "$settings"

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { openTab, setPersistence } from "./_ribbon";
 
 async function slide(page: Page, selector: string, value: number) {
   await page.locator(selector).evaluate((element: HTMLInputElement, value) => {
@@ -17,15 +18,15 @@ test("configured offload is editable and overrides persist per endpoint", async 
   await page.route("**/api/runpod/**", route => { calls++; return route.abort(); });
   await page.goto("/");
   await expect(page.locator("#connection-dot")).toHaveClass(/connected/);
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await page.locator("#prompt").fill("A vase");
+  await openTab(page, "vram");
   await expect(page.locator("#gpu-inline-offload")).toHaveValue("text_encoder");
   await expect(page.locator("#gpu-inline-capacity")).toHaveValue("24");
   await expect(page.locator("#safety-adder")).toHaveValue("2");
-  await expect(page.locator(".vram-breakdown")).toContainText("30.21 GiB weights");
-  await page.locator(".technical-details > summary").click();
+  await expect(page.locator(".vram-legend")).toContainText("Weights: 30.21 GiB");
   await page.locator("#gpu-inline-offload").selectOption("model");
-  await expect(page.locator(".vram-breakdown")).toContainText("16.96 GiB weights");
+  await expect(page.locator(".vram-legend")).toContainText("Weights: 16.96 GiB");
   await page.locator("#profile-open").click();
   await expect(page.locator("#gpu-offload")).toHaveValue("model");
   await page.locator("#gpu-offload").selectOption("text_encoder");
@@ -34,6 +35,7 @@ test("configured offload is editable and overrides persist per endpoint", async 
   await expect(page.locator("#gpu-inline-offload")).toHaveValue("text_encoder");
   await page.locator("#gpu-inline-offload").selectOption("model");
   await page.reload();
+  await openTab(page, "vram");
   await expect(page.locator("#gpu-inline-offload")).toHaveValue("model");
   await expect(page.locator("#gpu-inline-capacity")).toHaveValue("24");
   await expect(page.locator("#safety-adder")).toHaveValue("3");
@@ -41,14 +43,13 @@ test("configured offload is editable and overrides persist per endpoint", async 
   await page.locator("#endpoint-id").fill("another-worker");
   await page.locator("#api-key").fill("fixture-key");
   await page.locator("#connection-form button[type=submit]").click();
-  await page.locator(".technical-details > summary").click();
   await page.locator("#gpu-inline-offload").selectOption("none");
-  await expect(page.locator(".vram-breakdown")).toContainText("30.21 GiB weights");
+  await expect(page.locator(".vram-legend")).toContainText("Weights: 30.21 GiB");
   await page.locator("#connection-open").click();
   await page.locator("#endpoint-id").fill(endpoint);
   await page.locator("#connection-form button[type=submit]").click();
   await expect(page.locator("#gpu-inline-offload")).toHaveValue("model");
-  await expect(page.locator(".vram-breakdown")).toContainText("16.96 GiB weights");
+  await expect(page.locator(".vram-legend")).toContainText("Weights: 16.96 GiB");
   expect(calls).toBe(0);
 });
 
@@ -56,17 +57,18 @@ test("GPU capacity and whole-GiB flat safety update both bars and persist withou
   page,
 }) => {
   await page.goto("/");
-  await page.locator("#persist-browser").check();
+  await setPersistence(page, true);
   await expect(page.locator("#storage-mode-note")).toContainText("Saved in this browser");
   await page.locator("#prompt").fill("A ceramic vase");
+  await openTab(page, "vram");
+  await page.locator(".memory-details > summary").click();
   await expect(page.locator(".vram-comparison")).toHaveCount(2);
   await expect(page.locator("#safety-adder")).toHaveAttribute("min", "0");
   await expect(page.locator("#safety-adder")).toHaveAttribute("max", "10");
   await expect(page.locator("#safety-adder")).toHaveAttribute("step", "1");
-  await page.locator(".technical-details > summary").click();
   await page.locator("#gpu-inline-capacity").fill("24");
   await page.locator("#gpu-inline-offload").selectOption("model");
-  await slide(page, "#safety-adder", 10);
+  await page.locator("#safety-adder").fill("10");
   await expect(page.locator(".actual-route")).toHaveAttribute(
     "data-route",
     "over-capacity",
@@ -82,8 +84,7 @@ test("GPU capacity and whole-GiB flat safety update both bars and persist withou
     expect(bar.safety).toBe(10 * 1024 ** 3);
     expect(bar.total - bar.raw).toBe(bar.safety);
   }
-  await page.locator("#safety-adder").focus();
-  await page.locator("#safety-adder").press("Home");
+  await page.locator("#safety-adder").fill("0");
   await expect(page.locator("#safety-output")).toHaveText("+0 GiB");
   await expect(page.locator(".actual-route")).toHaveAttribute(
     "data-route",
@@ -96,6 +97,7 @@ test("GPU capacity and whole-GiB flat safety update both bars and persist withou
   await expect(page.locator("#gpu-inline-capacity")).toHaveValue("96");
   await expect(page.locator("#safety-output")).toHaveText("+5 GiB");
   await page.reload();
+  await openTab(page, "vram");
   await expect(page.locator("#gpu-inline-capacity")).toHaveValue("96");
   await expect(page.locator("#safety-output")).toHaveText("+5 GiB");
 });
@@ -105,36 +107,41 @@ test("four-image preview is independent of submission and reports transport fit 
 }) => {
   await page.goto("/");
   await page.locator("#prompt").fill("A test image");
-  await expect(page.locator("#batch-preview-count")).toHaveValue("4");
   await expect(page.locator("#image-count")).toHaveValue("1");
+  await openTab(page, "vram");
+  await expect(page.locator("#batch-preview-count")).toHaveValue("4");
+  await page.locator(".memory-details > summary").click();
   await expect(page.locator(".vram-comparison.parallel")).toContainText(
     "4× physical batch",
   );
-  await expect(page.locator(".preview-route")).toHaveAttribute(
-    "data-route",
-    "parallel",
+  await expect(page.locator(".memory-details > summary")).toContainText(
+    "4× preview: Parallel generation",
   );
   await expect(page.locator(".actual-route")).toHaveAttribute(
     "data-route",
     "single",
   );
-  await page.locator("#run-options > summary").click();
+  await openTab(page, "generation");
   await page.locator("#image-count").selectOption("4");
+  await openTab(page, "vram");
   await expect(page.locator(".actual-route")).toHaveAttribute(
     "data-route",
     "parallel",
   );
   await expect(page.locator("#output-budget")).toContainText("Full-size PNG delivery is uncertain");
+  await openTab(page, "generation");
   await page.locator("#format").selectOption("jpeg");
   await expect(page.locator("#output-budget")).toContainText("Compressed output size varies");
+  await openTab(page, "vram");
   await expect(page.locator(".actual-route")).toHaveAttribute("data-route", "parallel");
-  await page.locator(".technical-details > summary").click();
   await page.locator("#batch-preview-count").selectOption("2");
   await expect(page.locator(".vram-comparison.parallel")).toContainText(
     "2× physical batch",
   );
+  await openTab(page, "generation");
   await expect(page.locator("#image-count")).toHaveValue("4");
   await page.locator("#separate-jobs").check();
+  await openTab(page, "vram");
   await expect(page.locator(".actual-route")).toHaveAttribute(
     "data-route",
     "separate-jobs",

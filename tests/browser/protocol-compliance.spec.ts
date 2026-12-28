@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { openTab } from "./_ribbon";
 
 test("P-2: verifyUnknownSeries reconciles high-bit (> 2^53 - 1) seed via seed_str despite float64 rounding", async ({ page }) => {
   const endpoint = "p2-endpoint";
@@ -55,11 +56,9 @@ test("P-2: verifyUnknownSeries reconciles high-bit (> 2^53 - 1) seed via seed_st
   await page.goto("/");
   await expect(page.locator("#connection-dot")).toHaveClass(/connected/);
 
-  const options = page.locator("#run-options");
-  if (!(await options.evaluate((el: HTMLDetailsElement) => el.open))) {
-    await options.locator("summary").click();
-  }
+  await openTab(page, "grid");
   await page.locator("#run-kind").selectOption("series");
+  await openTab(page, "generation");
   await page.locator("#series-total").fill("2");
   await page.locator("#series-batch").selectOption("1");
   await page.locator("#width").fill("256");
@@ -151,6 +150,7 @@ test("P-10: importing JSON with non-preset output_resolution=768 preserves value
 
   await expect(page.locator("#prompt")).toHaveValue("a ceramic vase");
   await expect(page.locator("#validation")).toHaveText("");
+  await openTab(page, "technicals");
   await expect(page.locator("#ref-resolution")).toHaveValue("768");
 
   await page.locator("#request-preview").click();

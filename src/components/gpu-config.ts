@@ -10,6 +10,7 @@ interface GPUConfigContext {
   resetProfile?: () => Profile;
   change: () => void;
 }
+
 export function matchingPreset(
   select: HTMLSelectElement,
   gpuGiB: number,
@@ -21,6 +22,7 @@ export function matchingPreset(
     ? value
     : "custom";
 }
+
 export function syncGPUInputs(
   profile: Profile,
   workerOffload?: Offload,
@@ -29,6 +31,12 @@ export function syncGPUInputs(
   const inlineCap = $<HTMLInputElement>("#gpu-inline-capacity");
   inlineCap.value = String(profile.gpuGiB);
   inlineCap.setCustomValidity("");
+
+  const inlinePreset = document.querySelector<HTMLSelectElement>("#gpu-inline-preset");
+  if (inlinePreset) {
+    inlinePreset.value = matchingPreset(inlinePreset, profile.gpuGiB);
+  }
+
   $<HTMLInputElement>("#safety-adder").value = String(profile.safetyGiB);
   $<HTMLSelectElement>("#gpu-inline-offload").value = profile.offload;
   $("#worker-offload-note").textContent = workerOffload
@@ -41,6 +49,7 @@ export function syncGPUInputs(
     if (resetBtn) resetBtn.hidden = !manual;
   }
 }
+
 export function bindGPUConfig(context: GPUConfigContext) {
   function syncDialogInputs(profile: Profile) {
     const preset = $<HTMLSelectElement>("#gpu-preset");
@@ -50,6 +59,7 @@ export function bindGPUConfig(context: GPUConfigContext) {
     $("#gpu-safety-output").textContent = `+${profile.safetyGiB} GiB`;
     $<HTMLSelectElement>("#gpu-offload").value = profile.offload;
   }
+
   function commit(profile: Profile) {
     context.setProfile(profile);
     syncGPUInputs(profile, context.workerOffload(), true);
@@ -65,6 +75,7 @@ export function bindGPUConfig(context: GPUConfigContext) {
     }
     context.change();
   }
+
   function reset() {
     const endpoint =
       context.endpoint() || $<HTMLInputElement>("#endpoint-id").value.trim();
@@ -81,9 +92,22 @@ export function bindGPUConfig(context: GPUConfigContext) {
     );
     context.change();
   }
+
+  document
+    .querySelector<HTMLSelectElement>("#gpu-inline-preset")
+    ?.addEventListener("change", () => {
+      const val = $<HTMLSelectElement>("#gpu-inline-preset").value;
+      if (val !== "custom") {
+        const gpuGiB = Number(val);
+        if (Number.isFinite(gpuGiB) && gpuGiB >= 1 && gpuGiB <= 1024) {
+          commit({ ...context.profile(), gpuGiB });
+        }
+      }
+    });
+
   $("#gpu-inline-capacity").addEventListener("input", () => {
-    const field = $<HTMLInputElement>("#gpu-inline-capacity"),
-      value = Number(field.value);
+    const field = $<HTMLInputElement>("#gpu-inline-capacity");
+    const value = Number(field.value);
     field.setCustomValidity(
       Number.isFinite(value) && value >= 1 && value <= 1024
         ? ""
@@ -91,25 +115,33 @@ export function bindGPUConfig(context: GPUConfigContext) {
     );
     if (field.checkValidity()) commit({ ...context.profile(), gpuGiB: value });
   });
+
   $("#safety-adder").addEventListener("input", () => {
     const safetyGiB = Number($<HTMLInputElement>("#safety-adder").value);
     if (Number.isInteger(safetyGiB) && safetyGiB >= 0 && safetyGiB <= 10)
       commit({ ...context.profile(), safetyGiB });
   });
+
   $("#gpu-inline-offload").addEventListener("change", () => {
-    const profile = { ...context.profile(), offload: $<HTMLSelectElement>("#gpu-inline-offload").value };
+    const profile = {
+      ...context.profile(),
+      offload: $<HTMLSelectElement>("#gpu-inline-offload").value,
+    };
     if (validProfile(profile)) commit(profile);
   });
+
   $("#profile-open").addEventListener("click", () => {
     const profile = context.profile();
     syncGPUInputs(profile, context.workerOffload());
     syncDialogInputs(profile);
     $<HTMLDialogElement>("#profile-dialog").showModal();
   });
+
   $("#gpu-preset").addEventListener("change", () => {
     const value = $<HTMLSelectElement>("#gpu-preset").value;
     if (value !== "custom") $<HTMLInputElement>("#gpu-capacity").value = value;
   });
+
   $("#gpu-capacity").addEventListener("input", () => {
     const raw = $<HTMLInputElement>("#gpu-capacity").value.trim();
     const value = raw === "" ? Number.NaN : Number(raw);
@@ -118,10 +150,12 @@ export function bindGPUConfig(context: GPUConfigContext) {
       ? matchingPreset(preset, value)
       : "custom";
   });
+
   $("#gpu-safety").addEventListener("input", () => {
     $("#gpu-safety-output").textContent =
       `+${$<HTMLInputElement>("#gpu-safety").value} GiB`;
   });
+
   $("#profile-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const profile = {
@@ -139,11 +173,13 @@ export function bindGPUConfig(context: GPUConfigContext) {
     commit(profile);
     $<HTMLDialogElement>("#profile-dialog").close();
   });
+
   document
     .querySelector<HTMLButtonElement>("#gpu-profile-reset")
     ?.addEventListener("click", () => {
       reset();
     });
+
   document
     .querySelector<HTMLButtonElement>("#gpu-dialog-reset")
     ?.addEventListener("click", () => {

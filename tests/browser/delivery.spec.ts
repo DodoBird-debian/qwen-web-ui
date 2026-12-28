@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openTab } from './_ribbon';
 
 for (const kind of ['single', 'series']) {
 test(`structured delivery maps a saved missing seed for ${kind}`, async ({page}) => {
@@ -26,8 +27,9 @@ test(`structured delivery maps a saved missing seed for ${kind}`, async ({page})
   await page.locator('#seed').fill(kind === 'single' ? '-1' : '42');
   await page.locator('#width').fill('256');
   await page.locator('#height').fill('256');
-  await page.locator('#run-options > summary').click();
+  await openTab(page, 'grid');
   await page.locator('#run-kind').selectOption(kind);
+  await openTab(page, 'generation');
   if (kind === 'series') {
     await page.locator('#series-total').fill('3');
     await page.locator('#series-batch').selectOption('3');

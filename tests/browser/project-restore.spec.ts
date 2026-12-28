@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openSavedProjects, openTab, saveProjectLocally, selectEditMode } from './_ribbon';
 
 async function workspace(page: Page, fault: string) {
   await page.route('**/config.json', route => route.fulfill({ json: {} }));
@@ -28,14 +29,17 @@ async function workspace(page: Page, fault: string) {
     (window as any).candidateSource = blue.base64;
     return { source: red.base64, style: green.base64, yellow: yellow.base64 };
   }, fault);
-  await page.locator('[data-mode=inpaint]').click();
+  await selectEditMode(page, 'inpaint');
   await page.locator('#source-upload').setInputFiles({ name: 'Old source.png', mimeType: 'image/png', buffer: Buffer.from(files.source, 'base64') });
   await expect(page.locator('.mask-layer')).toBeVisible();
   await page.locator('#reference-upload').setInputFiles({ name: 'Old style.png', mimeType: 'image/png', buffer: Buffer.from(files.style, 'base64') });
   await expect(page.locator('#references .reference-card:not(.guide-card)')).toHaveCount(1);
   await page.locator('#prompt').fill('Unsaved original prompt');
+  await openTab(page, 'generation');
   await page.locator('#width').fill('384');
+  await openTab(page, 'edit');
   await page.locator('#mask-invert').click();
+  await expect(page.locator('#inpaint-guides .guide-card')).toHaveCount(2);
   const old = await state(page);
   await page.evaluate(() => {
     const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
@@ -60,7 +64,7 @@ async function state(page: Page) {
 }
 
 async function openCandidate(page: Page) {
-  await page.locator('#project-open').click();
+  await openSavedProjects(page);
   await page.locator('#content-dialog .history-item').filter({ hasText: 'Candidate project' }).getByRole('button', { name: 'Open', exact: true }).click();
 }
 
@@ -75,6 +79,7 @@ for (const fault of ['source', 'mask', 'region', 'reference', 'settings']) {
     if (fault !== 'settings') expect(ownership.revoked.filter(url => url === ownership.created[0])).toHaveLength(1);
     expect(ownership.revoked).not.toContain(old.references[0]);
     await page.locator('#content-dialog [data-close]').click();
+    await openTab(page, 'edit');
     await page.locator('#mask-undo').click();
     expect((await state(page)).alpha).toBe(0);
     await page.locator('#mask-redo').click();
@@ -95,6 +100,7 @@ test('successful project restore commits staged pixels, replaces references and 
   const ownership = await page.evaluate(() => ({ created: (window as any).restoreURLs as string[], revoked: (window as any).restoreRevoked as string[] }));
   expect(ownership.revoked.filter(url => url === old.references[0])).toHaveLength(1);
   expect(ownership.revoked).not.toContain(ownership.created[0]);
+  await openTab(page, 'edit');
   await page.locator('#mask-undo').click();
   expect(await state(page)).toEqual(restored);
   // Prepared masks must bind pointer events to the live editor, too.
@@ -108,7 +114,7 @@ test('successful project restore commits staged pixels, replaces references and 
     mask.getContext('2d')!.getImageData(128, 128, 1, 1).data[3])).toBe(0);
   await page.locator('#mask-undo').click();
   expect(await state(page)).toEqual(restored);
-  await page.locator('#save-project').click();
+  await saveProjectLocally(page);
   await expect(page.locator('#toast')).toContainText('Project saved');
   const stored = await page.evaluate(async () => {
     const path = '/src/storage/indexeddb.ts', { get } = await import(path);

@@ -1,13 +1,8 @@
-/* Ordered by foundation, layout, controls, editor and responsive overrides. */
 @import "./styles/base.css";
-@import "./styles/sidebar.css";
-@import "./styles/workspace.css";
+@import "./styles/ribbon.css";
 @import "./styles/controls.css";
 @import "./styles/calculator.css";
+@import "./styles/stage.css";
+@import "./styles/bottom-deck.css";
 @import "./styles/editor.css";
 @import "./styles/responsive.css";
-
-@import "./styles/tools.css";
-@import "./styles/presets.css";
-@import "./styles/mobile.css";
-@import "./styles/interaction.css";

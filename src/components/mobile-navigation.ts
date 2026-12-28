@@ -1,61 +1,86 @@
 import { button, node } from "../lib/dom";
-/** Navigation only: feature state stays with its existing module. */
+
+/** Mobile bottom navigation for the 3-band Editorial Ribbon Workstation. */
 export function bindMobileNavigation() {
   const nav = node("nav", "mobile-navigation");
   nav.setAttribute("aria-label", "Workspace sections");
   const sections: { section: HTMLElement; button: HTMLButtonElement }[] = [];
+
   for (const [label, selector] of [
-    ["Workspace", ".workspace"],
-    ["References", ".reference-sidebar"],
-    ["Settings", ".settings-sidebar"],
+    ["Ribbon", ".top-chrome"],
+    ["Stage", ".stage-band"],
+    ["References", ".refs-pane"],
   ]) {
-    const section = document.querySelector<HTMLElement>(selector)!;
+    const section = document.querySelector<HTMLElement>(selector);
+    if (!section) continue;
     section.id ||= `mobile-${label.toLowerCase()}`;
     const item = button(
-        label,
-        () => {
-          section.scrollIntoView({ block: "start" });
-          activate(section);
-        },
-        "text-button",
-      );
+      label,
+      () => {
+        section.scrollIntoView({ block: "start", behavior: "smooth" });
+        activate(section);
+      },
+      "btn btn-sm",
+    );
     item.setAttribute("aria-controls", section.id);
     sections.push({ section, button: item });
     nav.append(item);
   }
   document.body.append(nav);
+
   function activate(section: HTMLElement) {
     for (const entry of sections) {
-      if (entry.section === section) entry.button.setAttribute("aria-current", "location");
+      if (entry.section === section)
+        entry.button.setAttribute("aria-current", "location");
       else entry.button.removeAttribute("aria-current");
     }
   }
+
   let scheduled = false;
   const update = () => {
     scheduled = false;
-    if (!matchMedia("(max-width: 600px)").matches) return;
+    if (!matchMedia("(max-width: 600px)").matches || !sections.length) return;
     const y = innerHeight * 0.3;
-    const current = sections.find(({ section }) => {
-      const box = section.getBoundingClientRect();
-      return box.top <= y && box.bottom > y;
-    }) || sections.reduce((best, entry) =>
-      Math.abs(entry.section.getBoundingClientRect().top - y) <
-      Math.abs(best.section.getBoundingClientRect().top - y) ? entry : best);
+    const current =
+      sections.find(({ section }) => {
+        const box = section.getBoundingClientRect();
+        return box.top <= y && box.bottom > y;
+      }) ||
+      sections.reduce((best, entry) =>
+        Math.abs(entry.section.getBoundingClientRect().top - y) <
+        Math.abs(best.section.getBoundingClientRect().top - y)
+          ? entry
+          : best,
+      );
     activate(current.section);
   };
+
   const schedule = () => {
-    if (!scheduled) { scheduled = true; requestAnimationFrame(update); }
+    if (!scheduled) {
+      scheduled = true;
+      requestAnimationFrame(update);
+    }
   };
+
   document.addEventListener("scroll", schedule, { passive: true });
   window.addEventListener("resize", schedule);
-  new ResizeObserver(schedule).observe(document.querySelector(".studio")!);
-  const count = document.querySelector("#reference-count")!;
+  const shell = document.querySelector(".app-shell");
+  if (shell) new ResizeObserver(schedule).observe(shell);
+
+  const count = document.querySelector("#reference-count");
+  const refsEntry = sections.find((entry) => entry.section.matches(".refs-pane"));
   const updateCount = () => {
-    // Count user references, rather than the two generated edit guides.
+    if (!refsEntry) return;
     const total = document.querySelectorAll("#references .reference-card").length;
-    sections[1].button.textContent = `References (${total})`;
+    refsEntry.button.textContent = `References (${total})`;
   };
-  new MutationObserver(updateCount).observe(count, { childList: true, characterData: true, subtree: true });
+  if (count) {
+    new MutationObserver(updateCount).observe(count, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  }
   updateCount();
   update();
 }

@@ -23,6 +23,8 @@ import { discardSeries, openSeries, recoveredJob, restoreSeriesJobMetadata, save
 import { hasKnownRequest } from './api/request-metadata';
 import {
   getJob,
+  jobSummaries,
+  list,
   markJobStorageError,
   put,
   trimHistory,
@@ -39,11 +41,13 @@ import { EndpointConnections, MODEL_LABELS, type ModelVariant } from "./api/endp
 import { runtimeProfile, selectProfile, profileDescription, type RuntimeProfile } from './estimates/runtime-profile';
 import { bindGPUConfig, syncGPUInputs } from "./components/gpu-config";
 import { loadProfile, saveProfile } from "./storage/db";
-import { bindProjects, type ReusedInpaint, type WorkspaceProject } from "./components/projects";
+import { bindProjects, type Project, type ReusedInpaint, type WorkspaceProject } from "./components/projects";
 import { bindDraftRecovery } from "./components/draft-recovery";
 import "./styles.css";
 import { layout } from "./components/layout";
+import { bindRibbon } from "./components/ribbon";
 import { openPromptPresetsDialog } from "./components/prompt-presets";
+import { PROMPT_PRESETS } from "./data/prompt-presets";
 import { SettingsPanel } from "./components/settings";
 import { renderReferences, renderGuides } from "./components/references";
 import { renderEstimates, bindEstimatorControls } from "./components/estimates";
@@ -85,6 +89,7 @@ import { MaskEditor, type Tool } from "./editor/mask-editor";
 import { composite, type PreparedInpaint } from "./editor/inpaint";
 
 $("#app").innerHTML = layout();
+const ribbon = bindRibbon();
 bindMobileNavigation();
 type Mode = "generate" | "edit" | "inpaint";
 interface EditorDraft {
@@ -142,9 +147,9 @@ $("#validation").after(reusedInpaintNotice);
 let historyLimit = 12;
 const prompt = $<HTMLTextAreaElement>("#prompt"),
   negative = $<HTMLTextAreaElement>("#negative-prompt");
-const runControls = new RunControls($("#run-controls"), scheduleRefresh);
+const runControls = new RunControls($(".top-chrome"), scheduleRefresh);
 const variants = $<HTMLTextAreaElement>("#prompt-variants");
-const settings = new SettingsPanel($("#settings"), scheduleRefresh, runControls);
+const settings = new SettingsPanel($(".top-chrome"), scheduleRefresh, runControls);
 const editor = new MaskEditor($("#canvas-viewport"), scheduleRefresh);
 const results = new ResultsPanel($("#results"));
 let runner: SeriesRunner | undefined;
@@ -286,7 +291,7 @@ function renderOutpaintPreview() {
     p.width * scale,
     p.height * scale,
   );
-  ctx.strokeStyle = "#c5f16b";
+  ctx.strokeStyle = "#1D4ED8";
   ctx.strokeRect(p.x * scale, p.y * scale, p.width * scale, p.height * scale);
   $("#outpaint-size").textContent =
     `Final canvas ${p.canvasWidth} × ${p.canvasHeight}. Worker ${settings.read().width} × ${settings.read().height}; fitted without stretching. ${p.canvasWidth > settings.read().width || p.canvasHeight > settings.read().height ? "Extension detail will be generated at a smaller working scale." : ""}`;
@@ -294,6 +299,8 @@ function renderOutpaintPreview() {
 $("#open-outpaint").addEventListener("click", () => {
   $<HTMLInputElement>("#outpaint-enabled").checked = true;
   setMode("inpaint");
+  ribbon.selectTab("edit");
+  ribbon.closeDropdowns();
 });
 $("#extend-apply-ratio").addEventListener("click", () => {
   try {
@@ -318,6 +325,12 @@ function storageNote() {
   $("#storage-mode-note").textContent = persistenceEnabled()
     ? "Saved in this browser · API keys stay in memory"
     : "Session only · reload ends local pending runs";
+  const pill = document.querySelector("#workspace-status-label");
+  if (pill) {
+    pill.textContent = persistenceEnabled()
+      ? "Browser storage on"
+      : "Independent workspace";
+  }
   imageHistory.note();
 }
 $("#persist-browser").addEventListener("change", async () => {
@@ -527,14 +540,9 @@ function renderMode() {
       : mode === "edit"
         ? "Give your images a new story."
         : "Make room for an idea.";
-  $("#editor-tools").hidden =
-    $("#inpaint-options").hidden =
-    $("#inpaint-ref-note").hidden =
-      mode !== "inpaint";
-  $("#inpaint-guides").hidden = mode !== "inpaint";
+  $("#inpaint-ref-note").hidden = mode !== "inpaint";
   $<HTMLInputElement>("#crop-mask").disabled = !!expansion();
   $<HTMLInputElement>("#crop-padding").disabled = !!expansion();
-  $("#edit-panels").hidden = mode !== "inpaint";
   $("#outpaint-controls").hidden =
     !$<HTMLInputElement>("#outpaint-enabled").checked;
   $("#open-outpaint").classList.toggle(
@@ -542,6 +550,20 @@ function renderMode() {
     mode === "inpaint" && $<HTMLInputElement>("#outpaint-enabled").checked,
   );
   $("#intent-edit").classList.toggle("active", mode !== "generate");
+  const editModeLabel = document.querySelector("#edit-mode-label");
+  const editModeKbd = document.querySelector("#edit-mode-kbd");
+  if (editModeLabel && editModeKbd) {
+    if (mode === "inpaint" && $<HTMLInputElement>("#outpaint-enabled").checked) {
+      editModeLabel.textContent = "Edit mode: Extend edges";
+      editModeKbd.textContent = "Alt+4";
+    } else if (mode === "inpaint") {
+      editModeLabel.textContent = "Edit mode: Paint an area";
+      editModeKbd.textContent = "Alt+3";
+    } else {
+      editModeLabel.textContent = "Edit mode: Whole image";
+      editModeKbd.textContent = "Alt+2";
+    }
+  }
   $("#prompt-label").textContent = runControls.kind === "variants" ? "Shared prompt (optional)" : "Your prompt";
   document.querySelectorAll<HTMLElement>(".modes .mode").forEach(element =>
     element.setAttribute("aria-pressed", String(element.classList.contains("active"))));
@@ -555,19 +577,20 @@ function renderMode() {
     mode === "inpaint" && !showingResults,
   );
   $(".workspace").classList.toggle("workspace-extending", !!expansion());
-  for (const id of ["editor-tools", "inpaint-options", "edit-panels"])
-    $("#" + id).hidden = mode !== "inpaint" || showingResults || !editor.loaded;
+  $("#edit-panels").hidden = mode !== "inpaint" || showingResults || !editor.loaded;
   $("#canvas-viewport").hidden =
     mode !== "inpaint" || !editor.loaded || showingResults;
   $("#empty-state").hidden =
     showingResults || (mode === "inpaint" && editor.loaded);
   $("#results").hidden = !showingResults;
-  $("#inpaint-guides").hidden = mode !== "inpaint" || showingResults;
-  $("#view-editor").hidden = mode !== "inpaint" || !showingResults;
-  $("#view-results").hidden =
-    mode !== "inpaint" ||
-    showingResults ||
-    !hasResults;
+  $("#inpaint-guides").hidden = mode !== "inpaint" || showingResults || !editor.loaded;
+  const viewEditorBtn = $<HTMLButtonElement>("#view-editor");
+  const viewResultsBtn = $<HTMLButtonElement>("#view-results");
+  viewEditorBtn.classList.toggle("active", !showingResults);
+  viewEditorBtn.setAttribute("aria-pressed", String(!showingResults));
+  viewResultsBtn.classList.toggle("active", showingResults);
+  viewResultsBtn.setAttribute("aria-pressed", String(showingResults));
+  viewResultsBtn.disabled = !hasResults;
   $("#history-current").hidden = !viewedJob || (!runner && !manager.current);
   updateGenerateLabel();
 }
@@ -588,9 +611,15 @@ function updateGenerateLabel() {
 }
 for (const element of document.querySelectorAll<HTMLElement>("[data-mode]"))
   element.addEventListener("click", () => {
-    if (element.dataset.mode === "inpaint")
+    const nextMode = element.dataset.mode as Mode;
+    if (nextMode === "inpaint") {
       $<HTMLInputElement>("#outpaint-enabled").checked = false;
-    setMode(element.dataset.mode as Mode);
+      ribbon.selectTab("edit");
+    } else if (nextMode === "generate") {
+      ribbon.selectTab("generation");
+    }
+    ribbon.closeDropdowns();
+    setMode(nextMode);
   });
 $("#intent-edit").addEventListener("click", () => $(lastEdit).click());
 $("#technical-request-preview").addEventListener("click", () => $("#request-preview").click());
@@ -627,9 +656,25 @@ function promptUses(index: number) {
 }
 function renderRefs() {
   const offset = mode === "inpaint" ? 2 : 0;
-  $("#reference-count").textContent = `${references.length + offset} / 10`;
-  const slots = 10 - references.length - offset;
+  const totalLoaded = references.length + offset;
+  $("#reference-count").textContent = `${totalLoaded} / 10`;
+  const slots = 10 - totalLoaded;
   $("#reference-slots").textContent = `${slots} reference slot${slots === 1 ? "" : "s"} available`;
+  const stageSub = document.querySelector("#stage-sub");
+  if (stageSub) {
+    stageSub.textContent = references.length
+      ? `Make room for an idea — start with a prompt, reference one of your ${references.length} loaded image${references.length === 1 ? "" : "s"} below, or choose a direction.`
+      : "Make room for an idea — start with a prompt, bring a reference below, or choose a direction.";
+  }
+  const tagHint = document.querySelector("#prompt-tag-hint");
+  if (tagHint) {
+    const startIdx = offset + 1;
+    const endIdx = offset + Math.max(1, references.length);
+    tagHint.innerHTML =
+      references.length > 1
+        ? `Insert an image tag (<code>&lt;image${startIdx}&gt;</code>–<code>&lt;image${endIdx}&gt;</code>) to reference it. Order is preserved in the API request.`
+        : `Insert an image tag (<code>&lt;image${startIdx}&gt;</code>) to reference it. Order is preserved in the API request.`;
+  }
   const source = references[0];
   $("#whole-source").hidden = mode !== "edit" || !source;
   if (source) {
@@ -1190,9 +1235,13 @@ async function refresh() {
   });
   const showPayload = (bytes: number) => {
     $<HTMLMeterElement>("#payload-meter").value = bytes;
-    $("#payload-value").textContent = `${(bytes / 1_000_000).toFixed(2)} / 10 MB`;
-    $("#inline-payload").textContent = $("#payload-value").textContent;
+    const mbText = `${(bytes / 1_000_000).toFixed(2)} / 10 MB`;
+    $("#payload-value").textContent = mbText;
+    const tier = Math.max(raw.width, raw.height) <= 512 ? "Draft" : Math.max(raw.width, raw.height) <= 1024 ? "1K" : "2K";
+    $("#inline-payload").textContent = `${mbText} · ${raw.output_format.toUpperCase()} ${tier}`;
     $("#inline-payload").title = `${bytes.toLocaleString()} serialized request bytes`;
+    const vramPayload = document.querySelector(".vram-payload-chip");
+    if (vramPayload) vramPayload.textContent = `Payload: ${mbText}`;
     $("#payload-message").textContent =
       `${bytes.toLocaleString()} bytes · ${Math.max(0, MAX_REQUEST_BYTES - bytes).toLocaleString()} remaining. Includes guides and base64.`;
     const showAutoFit =
@@ -1311,6 +1360,9 @@ for (const id of [
 for (const element of document.querySelectorAll<HTMLElement>("[data-example]"))
   element.addEventListener("click", () => {
     prompt.value = element.dataset.example!;
+    if (element.dataset.exampleTransparent === "true") {
+      settings.setTransparent(true);
+    }
     scheduleRefresh();
     prompt.focus();
   });
@@ -1465,7 +1517,10 @@ const refreshConnection = bindConnection({
     settings.setTurbo(model === "turbo");
     runControls.setTurbo(model === "turbo");
   },
-  change: scheduleRefresh,
+  change: () => {
+    syncTechnicalsBar();
+    scheduleRefresh();
+  },
 });
 
 bindGPUConfig({
@@ -1480,7 +1535,10 @@ bindGPUConfig({
     profile = endpointProfile(true);
     return profile;
   },
-  change: scheduleRefresh,
+  change: () => {
+    syncTechnicalsBar();
+    scheduleRefresh();
+  },
 });
 bindEstimatorControls(scheduleRefresh);
 
@@ -2250,6 +2308,316 @@ async function restorePendingSubmission() {
   showJob(manager.current);
 }
 
+function syncTechnicalsBar() {
+  const turboId = connections.saved.turbo.endpoint || connections.presets.turbo.endpointId;
+  const baseId = connections.saved.base.endpoint || connections.presets.base.endpointId;
+  const turboBtn = document.querySelector<HTMLButtonElement>('[data-model-switch="turbo"]');
+  const baseBtn = document.querySelector<HTMLButtonElement>('[data-model-switch="base"]');
+  if (turboBtn) {
+    turboBtn.textContent = turboId ? `Turbo (${turboId})` : "Turbo";
+    turboBtn.classList.toggle("active", connections.model === "turbo");
+    turboBtn.setAttribute("aria-pressed", String(connections.model === "turbo"));
+  }
+  if (baseBtn) {
+    baseBtn.textContent = baseId ? `Base (${baseId})` : "Base";
+    baseBtn.classList.toggle("active", connections.model === "base");
+    baseBtn.setAttribute("aria-pressed", String(connections.model === "base"));
+  }
+  const modelName = document.querySelector("#connection-model-name");
+  if (modelName) modelName.textContent = MODEL_LABELS[connections.model];
+  const connLabel = document.querySelector<HTMLElement>("#connection-label");
+  if (connLabel) {
+    connLabel.textContent = endpoint || "Connect RunPod";
+    connLabel.title = MODEL_LABELS[connections.model];
+  }
+  const dot = document.querySelector("#connection-dot");
+  if (dot) dot.classList.toggle("connected", hasConnection());
+}
+
+function populatePresetsDropdown() {
+  const menu = document.querySelector<HTMLElement>("#presets-dropdown-menu");
+  if (!menu) return;
+  menu.replaceChildren();
+  const featured = PROMPT_PRESETS.slice(0, 5);
+  for (const preset of featured) {
+    const item = node("button", "dropdown-item");
+    item.type = "button";
+    item.setAttribute("role", "menuitem");
+    const title = node("span", "", preset.title);
+    const badge = node("span", "kbd", preset.transparent ? "RGBA" : preset.category);
+    item.append(title, badge);
+    item.addEventListener("click", () => {
+      prompt.value = preset.prompt;
+      if (preset.transparent) settings.setTransparent(true);
+      ribbon.closeDropdowns();
+      scheduleRefresh();
+      prompt.focus();
+    });
+    menu.append(item);
+  }
+  menu.append(node("div", "dropdown-divider"));
+  const browseAll = node("button", "dropdown-item");
+  browseAll.type = "button";
+  browseAll.setAttribute("role", "menuitem");
+  browseAll.append(node("span", "", "Browse all 24 presets…"), node("span", "kbd", "↗"));
+  browseAll.addEventListener("click", () => {
+    ribbon.closeDropdowns();
+    $("#prompt-presets-open").click();
+  });
+  menu.append(browseAll);
+}
+
+async function refreshProjectsDropdown() {
+  const menu = document.querySelector<HTMLElement>("#projects-dropdown-menu");
+  const label = document.querySelector<HTMLElement>("#projects-dropdown-label");
+  const badge = document.querySelector<HTMLElement>("#projects-tab-badge");
+  if (!menu) return;
+  try {
+    const [projects, jobs] = await Promise.all([
+      list<Project>("projects"),
+      jobSummaries(),
+    ]);
+    const totalSaved = projects.length + seriesRecords.length;
+    if (label) label.textContent = `Saved projects / series (${totalSaved})`;
+    if (badge) badge.textContent = String(Math.max(jobs.length, totalSaved));
+    const historyBtn = document.querySelector<HTMLButtonElement>("#history-open");
+    if (historyBtn) historyBtn.textContent = jobs.length ? `↶ Job history (${jobs.length})` : "↶ Job history";
+
+    menu.replaceChildren();
+    if (projects.length) {
+      menu.append(node("div", "dropdown-section-label", "Projects"));
+      for (const project of projects.slice(0, 6)) {
+        const item = node("button", "dropdown-item");
+        item.type = "button";
+        item.setAttribute("role", "menuitem");
+        item.append(
+          node("span", "", project.title || "Untitled project"),
+          node("span", "kbd", project.mode),
+        );
+        item.addEventListener("click", () => {
+          ribbon.closeDropdowns();
+          $("#project-open").click();
+        });
+        menu.append(item);
+      }
+    }
+    if (seriesRecords.length) {
+      menu.append(node("div", "dropdown-section-label", "Saved series"));
+      for (const s of seriesRecords.slice(0, 4)) {
+        const item = node("button", "dropdown-item");
+        item.type = "button";
+        item.setAttribute("role", "menuitem");
+        const done = Object.values(s.value.cells).filter((c) => c.status === "completed").length;
+        const total = Object.keys(s.value.cells).length;
+        item.append(
+          node("span", "", s.value.title || s.value.id),
+          node("span", "kbd", `${done}/${total}`),
+        );
+        item.addEventListener("click", () => {
+          ribbon.closeDropdowns();
+          void reopenSeries(s.value.id);
+        });
+        menu.append(item);
+      }
+    }
+    if (!projects.length && !seriesRecords.length) {
+      menu.append(node("div", "dropdown-section-label", "No saved projects yet"));
+    }
+    menu.append(node("div", "dropdown-divider"));
+    const manage = node("button", "dropdown-item");
+    manage.type = "button";
+    manage.setAttribute("role", "menuitem");
+    manage.append(node("span", "", "Manage saved projects…"), node("span", "kbd", "▤"));
+    manage.addEventListener("click", () => {
+      ribbon.closeDropdowns();
+      $("#project-open").click();
+    });
+    menu.append(manage);
+  } catch {
+    /* Optional storage listing. */
+  }
+}
+
+document.querySelector("#projects-dropdown-trigger")?.addEventListener("click", () => {
+  void refreshProjectsDropdown();
+});
+
+document.querySelector("#ribbon-image-history")?.addEventListener("click", () => {
+  const historySection = $("#image-history");
+  if (imageHistory.hasImages) {
+    historySection.hidden = !historySection.hidden;
+  } else {
+    $("#history-open").click();
+  }
+});
+
+document.querySelector("#browse-images-btn")?.addEventListener("click", () => {
+  const viewResultsBtn = $<HTMLButtonElement>("#view-results");
+  if (!viewResultsBtn.disabled) {
+    viewResultsBtn.click();
+  } else {
+    $("#history-open").click();
+  }
+});
+
+document.querySelector("#shortcuts-open")?.addEventListener("click", () => {
+  const body = dialog("Keyboard shortcuts");
+  const listEl = node("div", "ribbon-col");
+  listEl.style.gap = "8px";
+  const shortcuts: [string, string][] = [
+    ["Ctrl / Cmd + Enter", "Generate image / run current plan"],
+    ["Alt + 1", "Create mode (Image Generation tab)"],
+    ["Alt + 2", "Edit: Whole image"],
+    ["Alt + 3", "Edit: Paint an area (Inpaint, Edit & Mask tab)"],
+    ["Alt + 4", "Edit: Extend edges (Outpaint, Edit & Mask tab)"],
+    ["B / E / R / O / H", "Brush, Erase, Rectangle, Ellipse, Pan (canvas focused)"],
+    ["[ / ]", "Decrease / increase brush size"],
+    ["Hold Space + drag", "Temporary pan on canvas"],
+    ["Ctrl / Cmd + Z", "Undo mask stroke"],
+    ["Ctrl / Cmd + Shift + Z", "Redo mask stroke"],
+    ["Ctrl / Cmd + Wheel", "Zoom canvas around pointer"],
+  ];
+  for (const [key, desc] of shortcuts) {
+    const row = node("div", "history-item");
+    row.append(node("strong", "mono", key), node("span", "subtle", desc));
+    listEl.append(row);
+  }
+  body.append(listEl);
+});
+
+for (const switchBtn of document.querySelectorAll<HTMLButtonElement>("[data-model-switch]")) {
+  switchBtn.addEventListener("click", () => {
+    const model = switchBtn.dataset.modelSwitch as ModelVariant;
+    const saved = connections.saved[model];
+    const targetEndpoint = saved.endpoint || connections.presets[model].endpointId;
+    if (!targetEndpoint) {
+      $("#connection-open").click();
+      return;
+    }
+    if (endpoint && profileManual) saveProfile(endpoint, profile);
+    connections.connect(model, targetEndpoint, saved.key);
+    endpoint = connections.current.endpoint;
+    profile = endpointProfile();
+    settings.setTurbo(model === "turbo");
+    runControls.setTurbo(model === "turbo");
+    try {
+      if (persistenceEnabled()) connections.persist();
+    } catch {
+      /* Optional persistence. */
+    }
+    refreshConnection();
+    syncTechnicalsBar();
+    scheduleRefresh();
+    toast(`Switched to ${MODEL_LABELS[model]}.`);
+  });
+}
+
+document.querySelector("#tech-health-btn")?.addEventListener("click", async () => {
+  if (!hasConnection()) {
+    $("#connection-open").click();
+    return;
+  }
+  try {
+    const health = await client().health();
+    const body = dialog("Endpoint health");
+    body.append(node("pre", "health-result", json(health, true)));
+  } catch (error) {
+    toast(String(error), true);
+  }
+});
+
+document.querySelector("#tech-connect-btn")?.addEventListener("click", () => {
+  const keyInput = $<HTMLInputElement>("#tech-api-key");
+  const enteredKey = keyInput.value.trim();
+  if (!enteredKey) {
+    $("#connection-open").click();
+    return;
+  }
+  const model = connections.model;
+  const targetEndpoint = endpoint || connections.presets[model].endpointId;
+  if (!targetEndpoint) {
+    $("#connection-open").click();
+    return;
+  }
+  connections.connect(model, targetEndpoint, enteredKey);
+  endpoint = connections.current.endpoint;
+  profile = endpointProfile();
+  keyInput.value = "";
+  refreshConnection();
+  syncTechnicalsBar();
+  scheduleRefresh();
+  toast("API key saved in this tab's memory.");
+});
+
+document.querySelector("#tech-endpoint-default")?.addEventListener("click", () => {
+  const model = connections.model;
+  const defaultEp = connections.presets[model].endpointId;
+  if (!defaultEp) {
+    toast("No server default endpoint configured for this model.", true);
+    return;
+  }
+  connections.connect(model, defaultEp, "");
+  endpoint = connections.current.endpoint;
+  profile = endpointProfile();
+  $<HTMLInputElement>("#tech-api-key").value = "";
+  refreshConnection();
+  syncTechnicalsBar();
+  scheduleRefresh();
+  toast("Restored endpoint default.");
+});
+
+document.querySelector("#tech-model-defaults")?.addEventListener("click", () => {
+  const model = connections.model;
+  const defaultEp = connections.presets[model].endpointId;
+  if (defaultEp) {
+    connections.connect(model, defaultEp, "");
+    endpoint = connections.current.endpoint;
+    profile = endpointProfile();
+    syncTechnicalsBar();
+  }
+  settings.reset();
+  toast("Restored model defaults.");
+});
+
+document.querySelector("#tech-check-job")?.addEventListener("click", async () => {
+  const idInput = $<HTMLInputElement>("#tech-resume-id");
+  const jobId = idInput.value.trim();
+  if (!jobId) {
+    const reconcile = document.querySelector<HTMLButtonElement>("#series-reconcile");
+    if (reconcile && !reconcile.hidden) reconcile.click();
+    else toast("Enter a RunPod job ID to check.", true);
+    return;
+  }
+  if (!hasConnection()) {
+    $("#connection-open").click();
+    return;
+  }
+  const recordId = `${endpoint}:${jobId}`;
+  const saved = await getJob(recordId);
+  const record: SavedJob = saved ?? {
+    id: recordId,
+    runpodId: jobId,
+    endpoint,
+    created: Date.now(),
+    status: "IN_QUEUE",
+    input: { ...DEFAULTS },
+    metadataKnown: false,
+  };
+  await resume(record);
+});
+
+document.querySelector("#tech-retry-failed")?.addEventListener("click", () => {
+  const retryBtn = document.querySelector<HTMLButtonElement>("#series-retry");
+  if (retryBtn && !retryBtn.hidden) retryBtn.click();
+  else toast("No failed series images to retry.");
+});
+
+document.querySelector("#tech-continue-missing")?.addEventListener("click", () => {
+  const contBtn = document.querySelector<HTMLButtonElement>("#series-continue");
+  if (contBtn && !contBtn.hidden) contBtn.click();
+  else toast("No missing series images to continue.");
+});
+
 async function initialize() {
   try {
     const response = await fetch("/config.json", { cache: "no-store" });
@@ -2285,8 +2653,13 @@ async function initialize() {
   if (hasConnection()) {
     $("#connection-label").textContent = endpoint;
     $("#connection-label").title = MODEL_LABELS[connections.model];
+    const modelName = document.querySelector("#connection-model-name");
+    if (modelName) modelName.textContent = MODEL_LABELS[connections.model];
     $("#connection-dot").classList.add("connected");
   }
+  syncTechnicalsBar();
+  populatePresetsDropdown();
+  await refreshProjectsDropdown();
   manager.setHistoryLimit(historyLimit);
   try { await restorePendingSubmission(); } catch { toast("The saved RunPod receipt could not be loaded.", true); }
   try { await imageHistory.restore(); } catch { toast("Saved image history could not be loaded.", true); }

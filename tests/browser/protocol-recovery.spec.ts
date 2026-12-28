@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
+import { openJobHistory, openTab, setPersistence } from './_ribbon';
 
 for (const scenario of ['single', 'series', 'all-duplicates']) {
   test(`ambiguous ${scenario} output keeps distinct received pixels and survives reload without another request`, async ({ page }) => {
@@ -20,13 +21,14 @@ for (const scenario of ['single', 'series', 'all-duplicates']) {
       const ctx = canvas.getContext('2d')!; ctx.fillStyle = color; ctx.fillRect(0, 0, 256, 256);
       return { seed: i === 2 ? 43 : 42, width: 256, height: 256, mime_type: 'image/png', image_base64: canvas.toDataURL().split(',')[1] };
     }), scenario === 'all-duplicates');
-    await page.locator('#persist-browser').check();
+    await setPersistence(page, true);
     await expect(page.locator('#storage-mode-note')).toContainText('Saved in this browser');
+    await openTab(page, 'grid');
+    await page.locator('#run-kind').selectOption(scenario === 'series' ? 'series' : 'single');
+    await openTab(page, 'generation');
     await page.locator('#prompt').fill('Identity fixture');
     await page.locator('#seed').fill('42');
     await page.locator('#width').fill('256'); await page.locator('#height').fill('256');
-    await page.locator('#run-options > summary').click();
-    await page.locator('#run-kind').selectOption(scenario === 'series' ? 'series' : 'single');
     if (scenario === 'series') {
       await page.locator('#series-total').fill('6'); await page.locator('#series-batch').selectOption('3');
     } else await page.locator('#image-count').selectOption(scenario === 'all-duplicates' ? '2' : '3');
@@ -52,7 +54,7 @@ for (const scenario of ['single', 'series', 'all-duplicates']) {
     });
     expect(before).toMatchObject({ status: 'WORKER_ERROR', captures: 1, seeds: scenario === 'all-duplicates' ? [] : ['43'] });
     await page.reload();
-    await page.locator('#history-open').click();
+    await openJobHistory(page);
     await page.locator('.history-item').filter({ hasText: 'ambiguous' }).getByRole('button', { name: 'View results' }).click();
     await expect(recovery).toContainText(before.error);
     const after = await page.evaluate(async () => {
@@ -70,7 +72,7 @@ test('opening legacy duplicate results repairs storage and exposes both candidat
   const requests: string[] = [];
   await page.route('**/api/runpod/**', route => { requests.push(route.request().method()); return route.abort(); });
   await page.goto('/');
-  await page.locator('#persist-browser').check();
+  await setPersistence(page, true);
   await expect(page.locator('#storage-mode-note')).toContainText('Saved in this browser');
   const expected = await page.evaluate(async () => {
     const diskPath = '/src/storage/indexeddb.ts', contractPath = '/src/api/contract.ts';
@@ -100,7 +102,7 @@ test('opening legacy duplicate results repairs storage and exposes both candidat
     return frames.map(frame => frame.base64);
   });
   await page.reload();
-  await page.locator('#history-open').click();
+  await openJobHistory(page);
   await page.locator('.history-item').filter({ hasText: 'legacy' }).getByRole('button', { name: 'View results' }).click();
   await expect(page.locator('.response-recovery')).toContainText('Saved results contain duplicate image seeds');
   const repaired = await page.evaluate(async () => {
@@ -112,7 +114,7 @@ test('opening legacy duplicate results repairs storage and exposes both candidat
   expect(repaired).toMatchObject({ status: 'WORKER_ERROR', canonical: [], count: 1 });
   expect(repaired.payload.output.images.map((image: any) => image.image_base64)).toEqual(expected);
   await page.reload();
-  await page.locator('#history-open').click();
+  await openJobHistory(page);
   await page.locator('.history-item').filter({ hasText: 'legacy' }).getByRole('button', { name: 'View results' }).click();
   await expect(page.getByRole('button', { name: 'Download captured response 1' })).toBeVisible();
   expect(requests).toEqual([]);
