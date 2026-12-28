@@ -5,6 +5,28 @@ import { quarantineSavedDuplicates } from '../api/response-capture';
 import { hasKnownRequest } from '../api/request-metadata';
 
 const jobStores = ["jobs", "job-summaries", "job-frames", "references"];
+const MISSING_REFERENCES_WARNING =
+  "Some saved reference images could not be loaded from browser storage.";
+
+async function loadJobReferences(
+  store: IDBObjectStore,
+  referenceKeys: unknown,
+): Promise<{ images: string[]; missing: boolean }> {
+  if (referenceKeys === undefined) return { images: [], missing: false };
+  if (!Array.isArray(referenceKeys)) return { images: [], missing: true };
+  const images: string[] = [];
+  let missing = false;
+  for (const key of referenceKeys) {
+    if (typeof key !== "string" || !key) {
+      missing = true;
+      continue;
+    }
+    const entry = (await read(store.get(key))) as { value?: unknown } | undefined;
+    if (typeof entry?.value === "string") images.push(entry.value);
+    else missing = true;
+  }
+  return { images, missing };
+}
 
 export async function sameBlob(a: Blob, b: Blob): Promise<boolean> {
   if (a === b) return true;
@@ -95,6 +117,7 @@ export async function mergeJobImages(previous: SavedJob, incoming: SavedJob): Pr
     remoteStatus: incoming.remoteStatus ?? previous.remoteStatus,
     returnedSeeds: incoming.returnedSeeds ?? previous.returnedSeeds,
     deliverySeeds: incoming.deliverySeeds ?? previous.deliverySeeds,
+    outputMeta: incoming.outputMeta ?? previous.outputMeta,
     inpaint: previous.inpaint ?? (hadComposite ? undefined : incoming.inpaint),
     input: conflict && hasKnownRequest(previous) ? previous.input : requestOwner.input,
     model: requestOwner.model ?? (hasKnownRequest(previous) ? previous.model : undefined),
@@ -155,24 +178,30 @@ async function referenceKey(store: IDBObjectStore, value: string) {
   return id;
 }
 
-async function forgetReferences(tx: IDBTransaction, keys: string[]) {
+async function forgetReferences(tx: IDBTransaction, keys: unknown) {
+  if (!Array.isArray(keys) || !keys.length) return;
   const owners = tx.objectStore("jobs").index("reference-keys");
-  for (const id of new Set(keys))
+  for (const id of new Set(keys)) {
+    if (typeof id !== "string" || !id) continue;
     if (await read(owners.count(id)) === 0) await read(tx.objectStore("references").delete(id));
+  }
 }
-async function storeJob(tx: IDBTransaction, job: SavedJob, oldKeys: string[]) {
+async function storeJob(tx: IDBTransaction, job: SavedJob, oldKeys: unknown) {
   const keys: string[] = [];
-  for (const image of job.input?.images || [])
+  for (const image of Array.isArray(job.input?.images) ? job.input.images : [])
     keys.push(await referenceKey(tx.objectStore("references"), image));
   const { results, ...rest } = job;
   await read(tx.objectStore("jobs").put({
-    ...rest, input: job.input && { ...job.input, images: [] }, referenceKeys: keys,
+    ...rest,
+    input: job.input && typeof job.input === "object" ? { ...job.input, images: [] } : job.input,
+    referenceKeys: keys,
     storageRevision: uid(),
   }));
   if (results?.length) tx.objectStore("job-frames").put(results, job.id);
   else tx.objectStore("job-frames").delete(job.id);
   tx.objectStore("job-summaries").put(jobSummary(job));
-  await forgetReferences(tx, oldKeys.filter(key => !keys.includes(key)));
+  const priorKeys = Array.isArray(oldKeys) ? oldKeys : [];
+  await forgetReferences(tx, priorKeys.filter((key): key is string => typeof key === "string" && !keys.includes(key)));
 }
 
 const DB_NAME = "qwen-image-studio";
@@ -272,18 +301,19 @@ export async function put(
         read(snapshotTx.objectStore('jobs').get(incoming.id)),
         read(snapshotTx.objectStore('job-frames').get(incoming.id)) as Promise<ResultImage[] | undefined>,
       ]);
-      const images = record?.referenceKeys?.length
-        ? await Promise.all(record.referenceKeys.map(async (key: string) =>
-            (await read(snapshotTx.objectStore('references').get(key)))?.value))
-        : [];
-      return [record, jobFrames, images.filter((value: unknown): value is string => typeof value === 'string')];
+      const { images } = await loadJobReferences(snapshotTx.objectStore('references'), record?.referenceKeys);
+      return [record, jobFrames, images];
     });
     if (frames?.length && !incoming.results?.length && !incoming.pendingResults?.length && !incoming.receivedResponses?.length &&
         !(hasKnownRequest(incoming) && !hasKnownRequest(old))) return false;
     // Blob reads complete before opening the write transaction. Native
     // transactions would otherwise auto-commit while awaiting external I/O.
     const previous = old
-      ? { ...old, input: old.input ? { ...old.input, images: oldImages } : old.input, results: frames ?? [] }
+      ? {
+          ...old,
+          input: old.input && typeof old.input === "object" ? { ...old.input, images: oldImages } : old.input,
+          results: frames ?? [],
+        }
       : undefined;
     const merged = previous ? await mergeJobImages(previous, incoming) : incoming;
     const tx = database.transaction(jobStores, 'readwrite');
@@ -304,12 +334,26 @@ export async function get<T>(store: "projects" | "jobs", id: string): Promise<T 
   const record = await read(tx.objectStore("jobs").get(id));
   if (!record) return;
   const { referenceKeys, storageRevision, ...job } = record;
-  const [frames, images] = await Promise.all([
+  const [frames, refs] = await Promise.all([
     read(tx.objectStore("job-frames").get(id)),
-    Promise.all(referenceKeys.map(async (key: string) => (await read(tx.objectStore("references").get(key))).value)),
+    loadJobReferences(tx.objectStore("references"), referenceKeys),
   ]);
   if (frames) job.results = frames;
-  if (job.input) job.input.images = images;
+  if (job.input && typeof job.input === "object") {
+    if (referenceKeys !== undefined) {
+      job.input.images = refs.images;
+    } else if (Array.isArray(job.input.images)) {
+      job.input.images = job.input.images.filter((value: unknown): value is string => typeof value === "string");
+    } else {
+      job.input.images = [];
+    }
+  }
+  if (refs.missing) {
+    const existing = typeof job.warning === "string" ? job.warning : "";
+    if (!existing.includes(MISSING_REFERENCES_WARNING)) {
+      job.warning = existing ? `${existing} ${MISSING_REFERENCES_WARNING}` : MISSING_REFERENCES_WARNING;
+    }
+  }
   return job as T;
 }
 export async function jobFrames(id: string): Promise<ResultImage[]> {
@@ -391,8 +435,13 @@ export async function summaries(
     tx.onabort = () => reject(tx.error);
   });
 }
-export function saveProfile(endpoint: string, profile: unknown): void {
-  localStorage.setItem(`qwen-profile:${endpoint}`, JSON.stringify(profile));
+export function saveProfile(endpoint: string, profile: unknown): boolean {
+  try {
+    localStorage.setItem(`qwen-profile:${endpoint}`, JSON.stringify(profile));
+    return true;
+  } catch {
+    return false;
+  }
 }
 export function loadProfile(endpoint: string): any {
   try {
@@ -401,5 +450,13 @@ export function loadProfile(endpoint: string): any {
     );
   } catch {
     return null;
+  }
+}
+export function clearProfile(endpoint: string): boolean {
+  try {
+    localStorage.removeItem(`qwen-profile:${endpoint}`);
+    return true;
+  } catch {
+    return false;
   }
 }

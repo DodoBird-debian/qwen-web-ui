@@ -9,7 +9,9 @@ Object.assign(process.env, {
   RUNPOD_TURBO_ENDPOINT_ID: "turbo-fixture", RUNPOD_TURBO_ENDPOINT_URL: "https://api.runpod.ai/v2/turbo-fixture/runsync",
   RUNPOD_TURBO_API_KEY: "turbo-fixture-key",
 });
+let upstreamHits = 0;
 const upstream = httpServer(async (request, response) => {
+  upstreamHits += 1;
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
   response.setHeader("Content-Type", "application/json");
@@ -42,12 +44,32 @@ try {
     }
   }
   assert.equal((await get("/api/runpod/turbo-fixture/health", { "X-RunPod-Api-Key": "override-fixture-key" })).authorization, "Bearer override-fixture-key");
-  assert.equal((await get("/api/runpod/unknown-fixture/health", { Cookie: 'offline=fixture', Authorization: 'Basic offline-fixture' })).authorization, null);
   const rawFetch = (path, options = {}) => fetch(`http://127.0.0.1:${vite.httpServer.address().port}${path}`, options);
+  const hitsBeforeMissingKey = upstreamHits;
+  const missingKey = await rawFetch("/api/runpod/unknown-fixture/health", {
+    headers: { Cookie: 'offline=fixture', Authorization: 'Basic offline-fixture' },
+  });
+  assert.equal(missingKey.status, 401);
+  assert.equal(upstreamHits, hitsBeforeMissingKey);
+  const unknownOverride = await rawFetch("/api/runpod/unknown-fixture/health", {
+    headers: { "X-RunPod-Api-Key": "override-fixture-key" },
+  });
+  assert.equal(unknownOverride.status, 200);
+  assert.equal((await unknownOverride.json()).authorization, "Bearer override-fixture-key");
+  assert.equal((await get("/api/runpod/base-fixture/health?leak=1&foo=bar")).path, "/v2/base-fixture/health");
+  assert.equal((await rawFetch("/api/runpod")).status, 404);
   assert.equal((await rawFetch("/api/runpod/base-fixture/purge-queue", { method: "POST" })).status, 404);
   assert.equal((await rawFetch("/api/runpod/base-fixture/..%2Fother-fixture/run", { method: "POST" })).status, 404);
   assert.equal((await rawFetch("/api/runpod/base-fixture/run", { method: "GET" })).status, 405);
   assert.equal((await rawFetch("/api/runpod/base-fixture/health", { method: "POST" })).status, 405);
+  for (const collisionPath of ["/api/runpod-evil/health", "/api/runpod%2Fbase-fixture%2Fhealth"]) {
+    const hitsBeforeCollision = upstreamHits;
+    const collisionResponse = await rawFetch(collisionPath, {
+      headers: { "X-RunPod-Api-Key": "override-fixture-key" },
+    });
+    assert.equal(collisionResponse.status, 404, `expected 404 for ${collisionPath}`);
+    assert.equal(upstreamHits, hitsBeforeCollision, `expected 0 upstream hits for ${collisionPath}`);
+  }
   const config = await get("/config.json");
   assert.equal(config.models.base.endpointId, "base-fixture");
   assert.equal(config.models.turbo.endpointId, "turbo-fixture");

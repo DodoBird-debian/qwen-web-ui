@@ -28,6 +28,16 @@
   padding-top: 10px;
   border-top: 1px solid var(--line);
 }
+.gpu-profile-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.gpu-profile-status > p {
+  margin: 0;
+}
 .vram-caption {
   font-size: 9px;
   color: #97a18f;

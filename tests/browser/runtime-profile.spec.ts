@@ -21,11 +21,13 @@ async function turbo(page: Page) {
 
 test('Turbo uses its dated 48 GiB profile while Base and custom endpoints stay independent', async ({ page }) => {
   const calls = await setup(page);
-  await expect(page.locator('#gpu-inline-capacity')).toHaveValue('96');
-  await turbo(page);
   await expect(page.locator('#gpu-inline-capacity')).toHaveValue('48');
   await expect(page.locator('#gpu-profile-note')).toContainText('AMPERE_48');
   await expect(page.locator('#gpu-profile-note')).toContainText('2026-12-01');
+  await page.locator('#connection-open').click();
+  await page.locator('#endpoint-model').selectOption('base');
+  await page.locator('#connection-form button[type=submit]').click();
+  await expect(page.locator('#gpu-inline-capacity')).toHaveValue('96');
   await page.locator('#connection-open').click();
   await page.locator('#endpoint-id').fill('custom-profile');
   await page.locator('#api-key').fill('fixture');

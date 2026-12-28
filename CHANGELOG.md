@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Enforce worker API protocol compliance across all 11 audited mismatches: explicit non-consecutive `seeds` in `output-identity`, exact `seed_str` reconciliation in `verifyUnknownSeries`, idempotent `normalizeInput`/`prepare` for `aspect_ratio: "auto"` and `seeds`, `MAX_SAFE_JSON_SEED` (`2^53 - 1`) cap on `randomSeed()`, `sigmas`/`aspect_ratio` checks and auto-sized output support in `series-recovery`, `<= 100:1` aspect preservation in `resizeReference`, `planGrid` `batch` (`1..4`) validation, `outputMeta` preservation in `mergeJobImages`, 4,096-byte envelope reserve and `delivery_policy` guidance in `outputBudget`, imported non-preset `output_resolution` preservation in `SettingsPanel`, and `aspect_ratio: "auto"` reference dimension resolution in `memory.ts`.
+- Add batch "Auto-fit references to 10 MB" payload helper, surfaced `↑`/`↓` reorder controls, and drag-and-drop reference reordering.
+- Add Base step presets (`25`/`40`), `512²`/`1K`/`2K` canvas presets, automatic JPEG→PNG switch when enabling transparency, and `delivery_policy` / `transparent_prompt_wrap` controls.
+- Add "Use endpoint default" GPU override reset, `#gpu-preset` synchronization, preserved `.memory-details` state, integer token floor, and transparent output-budget note.
+- Improve accessibility (`Skip to workspace`, `aria-pressed` on editor tools, `aria-label` on reorder buttons), add Nginx `Permissions-Policy`/`COOP`/`expires -1` on `/index.html`, and align Vite dev proxy `401`/query-string handling.
+- Detect `QuotaExceededError` during job and draft persistence with storage usage diagnostics and an "Open job history" cleanup action, keep the submitting elapsed timer monotonic across updates, and display RunPod queue/execution timings in the activity bar.
+- Harden IndexedDB job loading and reference cleanup against missing or malformed reference keys, degrade `localStorage` GPU profile writes cleanly without throwing, and improve RunPod HTTP `403`/`408`/`409`/`413`/`429`/`5xx` diagnostics with redacted error details and clamped `Retry-After` polling backoff.
+
 ### Recovery and validity audit — documented 2026-12-05
 
 - Complete the 40-cycle implementation and independent validity review. Preserve

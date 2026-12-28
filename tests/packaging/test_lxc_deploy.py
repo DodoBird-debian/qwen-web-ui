@@ -236,6 +236,9 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn('listen 443 ssl default_server;', server)
         self.assertNotIn('listen 8080;', server)
         self.assertIn('ssl_certificate_key', server)
+        self.assertIn('Permissions-Policy "camera=(), microphone=(), geolocation=()" always;', server)
+        self.assertIn('Cross-Origin-Opener-Policy same-origin always;', server)
+        self.assertIn('location = /index.html { expires -1; }', server)
 
     def test_failed_nginx_validation_restores_previous_release_and_redacts_key(self):
         source, host = self.fixture()

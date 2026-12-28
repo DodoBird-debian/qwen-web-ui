@@ -14,7 +14,7 @@
   background: #20271d;
   border: 1px solid #414e35;
   border-radius: 5px;
-  overflow: hidden;
+  overflow: visible;
 }
 .segmented button {
   border: 0;
@@ -22,6 +22,14 @@
   padding: 7px;
   color: #a4b496;
   font-size: 9px;
+}
+.segmented button:first-child {
+  border-top-left-radius: 4px;
+  border-bottom-left-radius: 4px;
+}
+.segmented button:last-child {
+  border-top-right-radius: 4px;
+  border-bottom-right-radius: 4px;
 }
 .segmented button.active {
   background: #4d6136;

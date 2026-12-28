@@ -77,6 +77,10 @@ export function bindRegions(root: HTMLElement, editor: MaskEditor) {
         down = button("↓", () => editor.moveRegion(r.id, 1), "icon-button");
       up.disabled = i === 0;
       down.disabled = i === editor.regions.length - 1;
+      up.setAttribute("aria-label", `Move region ${i + 1} up`);
+      up.title = `Move region ${i + 1} up`;
+      down.setAttribute("aria-label", `Move region ${i + 1} down`);
+      down.title = `Move region ${i + 1} down`;
       actions.append(
         enabled,
         up,

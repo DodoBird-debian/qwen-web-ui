@@ -19,8 +19,9 @@ async function image(page: Page, colour = "#204060", alpha = false) {
     { colour, alpha },
   );
 }
-async function connect(page: Page) {
+async function connect(page: Page, model?: "base" | "turbo") {
   await page.locator("#connection-open").click();
+  if (model) await page.locator("#endpoint-model").selectOption(model);
   await page.locator("#endpoint-id").fill("test-endpoint");
   await page.locator("#api-key").fill("fake-key");
   await page.locator("#connection-form button[type=submit]").click();
@@ -333,7 +334,7 @@ test("parameter grid labels nine fixed-seed results and submits distinct legal r
   await page.goto("/");
   const png = await image(page);
   const requests = await mocked(page, png);
-  await connect(page);
+  await connect(page, "base");
   await basic(page);
   await page.locator("#run-options > summary").click();
   await page.locator("#run-kind").selectOption("grid");

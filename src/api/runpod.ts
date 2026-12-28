@@ -21,9 +21,110 @@ export class RunpodHttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
   }
+}
+
+const HTTP_STATUS_MESSAGES: Record<number, string> = {
+  401: ": check your API key.",
+  403: ": access denied; check your API key and endpoint permissions.",
+  404: ": endpoint or job not found; results may have expired.",
+  408: ": request timed out; the endpoint may be cold-starting or overloaded.",
+  409: ": endpoint conflict; the endpoint may be paused (max_workers=0) or rejecting this request.",
+  413: ": request exceeds the 10 MB proxy or RunPod limit; resize or remove reference images.",
+  429: ": rate limited; wait and resume polling.",
+  502: ": gateway or worker cold-start timeout; wait and retry.",
+  503: ": gateway or worker cold-start timeout; wait and retry.",
+  504: ": gateway or worker cold-start timeout; wait and retry.",
+};
+
+export function parseRetryAfterMs(header: string | null): number | undefined {
+  const trimmed = header?.trim();
+  if (!trimmed || !/^\d+(?:\.\d+)?$/.test(trimmed)) return undefined;
+  const seconds = Number(trimmed);
+  if (!Number.isFinite(seconds)) return undefined;
+  return Math.min(30_000, Math.max(500, Math.round(seconds * 1000)));
+}
+
+export function extractErrorDetail(
+  rawText: string,
+  contentType: string | null,
+  secret?: string,
+): string | undefined {
+  const scanLimit = Math.max(4096, 512 + (secret?.length ?? 0) * 4);
+  const boundedRaw = rawText.length > scanLimit ? rawText.slice(0, scanLimit) : rawText;
+  const trimmed = boundedRaw.trim();
+  if (!trimmed) return undefined;
+  let candidate: string | undefined;
+  if (rawText.length <= 4096) {
+    try {
+      const parsed = JSON.parse(rawText) as Record<string, unknown> | null;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const errorField =
+          typeof parsed.error === "string"
+            ? parsed.error
+            : parsed.error &&
+                typeof parsed.error === "object" &&
+                typeof (parsed.error as Record<string, unknown>).message === "string"
+              ? ((parsed.error as Record<string, unknown>).message as string)
+              : undefined;
+        const fields = [
+          errorField,
+          typeof parsed.message === "string" ? parsed.message : undefined,
+          typeof parsed.detail === "string" ? parsed.detail : undefined,
+        ];
+        candidate = fields.find(
+          (value): value is string => typeof value === "string" && value.trim().length > 0,
+        );
+      }
+    } catch {
+      // Fall through to plain-text extraction.
+    }
+  }
+  if (candidate === undefined) {
+    if (
+      (contentType && contentType.toLowerCase().includes("text/html")) ||
+      /^<(?:!doctype|html|head|body)\b/i.test(trimmed)
+    ) {
+      return undefined;
+    }
+    candidate = trimmed;
+  }
+  if (candidate.length > scanLimit) {
+    candidate = candidate.slice(0, scanLimit);
+  }
+  let sanitized = candidate
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replace(/Basic\s+[A-Za-z0-9._~+/=-]+/gi, "Basic [redacted]")
+    .replace(/\brpa_[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(
+      /["']?\b(?:api[_-]?key|token|authorization|secret)\b["']?\s*[:=]\s*(?:"[^"]{8,}"|'[^']{8,}'|[^"',}\s]{8,})/gi,
+      "[redacted]",
+    );
+  if (secret) {
+    sanitized = sanitized.split(secret).join("[redacted]");
+    const encodedSecret = encodeURIComponent(secret);
+    if (encodedSecret !== secret) {
+      sanitized = sanitized.split(encodedSecret).join("[redacted]");
+    }
+  }
+  if (!sanitized) return undefined;
+  return sanitized.length > 512 ? `${sanitized.slice(0, 511)}…` : sanitized;
+}
+
+export function formatHttpError(status: number, detail?: string): string {
+  const base = HTTP_STATUS_MESSAGES[status];
+  if (status === 401 || status === 403) {
+    return `RunPod HTTP ${status}${base}`;
+  }
+  if (base) {
+    return detail ? `RunPod HTTP ${status}${base} ${detail}` : `RunPod HTTP ${status}${base}`;
+  }
+  return detail ? `RunPod HTTP ${status}: ${detail}` : `RunPod HTTP ${status}.`;
 }
 export class WorkerError extends Error {
   constructor(
@@ -78,11 +179,31 @@ export class RunpodClient {
           redirect: "error",
         },
       );
-      if (!response.ok)
+      if (!response.ok) {
+        let detail: string | undefined;
+        if (response.status !== 401 && response.status !== 403) {
+          let rawText = "";
+          try {
+            rawText = await response.text();
+          } catch {
+            rawText = "";
+          }
+          detail = extractErrorDetail(
+            rawText,
+            response.headers?.get?.("content-type") ?? null,
+            this.key,
+          );
+        }
+        const retryAfterMs =
+          response.status === 429
+            ? parseRetryAfterMs(response.headers?.get?.("retry-after") ?? null)
+            : undefined;
         throw new RunpodHttpError(
           response.status,
-          `RunPod HTTP ${response.status}${response.status === 401 ? ": check your API key." : response.status === 404 ? ": endpoint or job not found; results may have expired." : response.status === 429 ? ": rate limited; wait and resume polling." : "."}`,
+          formatHttpError(response.status, detail),
+          retryAfterMs,
         );
+      }
       const bodyText = await response.text();
       try {
         return parseJson(bodyText);
@@ -169,9 +290,15 @@ export async function poll(
         error instanceof TypeError ||
         (error instanceof DOMException && error.name === "TimeoutError") ||
         (error instanceof RunpodHttpError &&
-          (error.status === 429 || error.status >= 500));
+          (error.status === 408 || error.status === 429 || error.status >= 500));
       if (signal.aborted || !retryable || ++failures > 4) throw error;
-      await wait(Math.min(15000, 1500 * 2 ** (failures - 1)), signal);
+      const backoffMs =
+        error instanceof RunpodHttpError &&
+        error.status === 429 &&
+        error.retryAfterMs !== undefined
+          ? error.retryAfterMs
+          : Math.min(15000, 1500 * 2 ** (failures - 1));
+      await wait(backoffMs, signal);
       continue;
     }
     if (

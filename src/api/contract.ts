@@ -2,6 +2,7 @@ import { exactInteger, json, LosslessNumber } from "./json";
 
 export const MAX_REQUEST_BYTES = 10_000_000;
 export const MAX_SEED = 9223372036854775807n;
+export const MAX_SAFE_JSON_SEED = (1n << 53n) - 1n;
 export const DELIVERY_POLICIES = [
   "fit",
   "strict",
@@ -58,8 +59,9 @@ export const DEFAULTS: Input = {
   output_resolution: 1024,
   use_kv_cache: true,
 };
+const DEFAULT_KEYS = Object.keys(DEFAULTS);
 const ALLOWED = new Set([
-  ...Object.keys(DEFAULTS),
+  ...DEFAULT_KEYS,
   "aspect_ratio",
   "negative_prompt",
   "seeds",
@@ -115,6 +117,7 @@ export function normalizeInput(raw: unknown): Input {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
     throw new Error("input must be an object.");
   const data = raw as Record<string, any>;
+  const completeInput = DEFAULT_KEYS.every((key) => key in data);
   const unknown = Object.keys(data).filter((key) => !ALLOWED.has(key));
   if (unknown.length)
     throw new Error(`Unknown worker fields: ${unknown.join(", ")}.`);
@@ -133,7 +136,12 @@ export function normalizeInput(raw: unknown): Input {
 
   let autoAspect = false;
   if ("aspect_ratio" in data) {
-    if ("width" in data || "height" in data)
+    const placeholderDims =
+      completeInput &&
+      data.aspect_ratio === "auto" &&
+      data.width === 1024 &&
+      data.height === 1024;
+    if (("width" in data || "height" in data) && !placeholderDims)
       throw new Error("Use aspect_ratio or width/height, not both.");
     if (data.aspect_ratio === "auto") {
       if (!value.images.length)
@@ -185,7 +193,7 @@ export function normalizeInput(raw: unknown): Input {
   for (const field of ["transparent", "use_kv_cache"])
     if (typeof value[field] !== "boolean")
       throw new Error(`${field} must be boolean.`);
-  if ("transparent_prompt_wrap" in data) {
+  if ("transparent_prompt_wrap" in data && data.transparent_prompt_wrap !== undefined) {
     if (typeof data.transparent_prompt_wrap !== "boolean")
       throw new Error("transparent_prompt_wrap must be boolean.");
     value.transparent_prompt_wrap = data.transparent_prompt_wrap;
@@ -206,7 +214,14 @@ export function normalizeInput(raw: unknown): Input {
   else delete value.negative_prompt;
 
   if ("seeds" in data && data.seeds !== undefined) {
-    if ("seed" in data)
+    const placeholderSeed =
+      completeInput &&
+      Array.isArray(data.seeds) &&
+      data.seeds.length > 0 &&
+      typeof data.seed === "string" &&
+      data.seed === data.seeds[0] &&
+      data.num_images === data.seeds.length;
+    if ("seed" in data && !placeholderSeed)
       throw new Error("Use seed or seeds, not both.");
     if (!Array.isArray(data.seeds) || data.seeds.length < 1 || data.seeds.length > 4)
       throw new Error("seeds must contain 1 to 4 exact integers.");
@@ -307,5 +322,8 @@ export function nextSeed(seed: string, offset: number): string {
 }
 export function randomSeed(): string {
   const bytes = crypto.getRandomValues(new Uint32Array(2));
-  return ((BigInt(bytes[0] & 0x7fffffff) << 32n) | BigInt(bytes[1])).toString();
+  return (
+    ((BigInt(bytes[0]) << 32n) | BigInt(bytes[1])) &
+    MAX_SAFE_JSON_SEED
+  ).toString();
 }

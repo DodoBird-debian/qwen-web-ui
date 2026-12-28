@@ -202,9 +202,13 @@ export async function resizeReference(
   try {
     try {
       const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+      let width = Math.max(1, Math.round(bitmap.width * scale));
+      let height = Math.max(1, Math.round(bitmap.height * scale));
+      if (width > height * 100) height = Math.ceil(width / 100);
+      else if (height > width * 100) width = Math.ceil(height / 100);
       canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.width = width;
+      canvas.height = height;
       const ctx = canvas.getContext("2d")!;
       if (format === "jpeg") {
         ctx.fillStyle = "#fff";

@@ -1,6 +1,7 @@
 import { button, node, toast, uid } from "../lib/dom";
 import { persistenceEnabled, readCheckpoint, replaceCheckpoint } from "../storage/db";
 import type { Checkpoint } from "../storage/indexeddb";
+import { describeStorageError, formatQuotaErrorMessage, isQuotaExceededError } from "../storage/quota";
 
 const key = "editor-draft";
 
@@ -8,6 +9,7 @@ export function bindDraftRecovery<T>(root: HTMLElement, editor: {
   signature: () => string;
   capture: () => Promise<T>;
   restore: (draft: T) => Promise<void>;
+  openHistory?: () => void;
 }) {
   let clean = editor.signature();
   let revision: string | undefined;
@@ -18,7 +20,10 @@ export function bindDraftRecovery<T>(root: HTMLElement, editor: {
   let writing: Promise<void> | undefined;
   let storageVersion = 0;
   let observed = clean, editRevision = 0;
+  let errorToken = 0;
   let failedSave = false;
+  let failedMessage = "";
+  let failedQuota = false;
 
   function show() {
     root.replaceChildren();
@@ -26,12 +31,18 @@ export function bindDraftRecovery<T>(root: HTMLElement, editor: {
     if (!offered) {
       if (failedSave) {
         const retry = button('Retry saving draft', async () => {
+          errorToken += 1;
           failedSave = false;
+          failedMessage = "";
+          failedQuota = false;
           show();
           if (enabled) queue(); else await sync().catch(reportError);
         });
         retry.disabled = !!writing || busy || !persistenceEnabled();
-        root.append(node('span', '', 'The latest draft has not been saved.'), retry);
+        root.append(node('span', '', failedMessage || 'The latest draft has not been saved.'), retry);
+        if (failedQuota && editor.openHistory) {
+          root.append(button('Open job history', () => editor.openHistory!(), 'text-button'));
+        }
       }
       return;
     }
@@ -62,9 +73,12 @@ export function bindDraftRecovery<T>(root: HTMLElement, editor: {
 
   async function sync(rebase = false) {
     const version = ++storageVersion;
+    errorToken += 1;
     enabled = false;
     offered = undefined;
     failedSave = false;
+    failedMessage = "";
+    failedQuota = false;
     clearTimeout(timer);
     show();
     await writing;
@@ -84,7 +98,16 @@ export function bindDraftRecovery<T>(root: HTMLElement, editor: {
     const signature = editor.signature();
     if (signature !== observed) { observed = signature; editRevision++; }
     if (!enabled || offered || busy || writing || !persistenceEnabled()) return;
-    if (signature === clean) return;
+    if (signature === clean) {
+      if (failedSave) {
+        failedSave = false;
+        failedQuota = false;
+        failedMessage = "";
+        errorToken += 1;
+        show();
+      }
+      return;
+    }
     timer = setTimeout(() => {
       const version = storageVersion, capturedRevision = editRevision;
       let superseded = false;
@@ -102,7 +125,13 @@ export function bindDraftRecovery<T>(root: HTMLElement, editor: {
           return;
         }
         revision = next.revision;
-        if (version === storageVersion) { clean = signature; failedSave = false; }
+        if (version === storageVersion) {
+          errorToken += 1;
+          clean = signature;
+          failedSave = false;
+          failedMessage = "";
+          failedQuota = false;
+        }
       })().catch(reportError).finally(() => {
         writing = undefined;
         show();
@@ -119,8 +148,11 @@ export function bindDraftRecovery<T>(root: HTMLElement, editor: {
     if (offered || editor.signature() !== signature) return;
     clearTimeout(timer);
     const version = ++storageVersion;
+    errorToken += 1;
     clean = signature;
     failedSave = false;
+    failedMessage = "";
+    failedQuota = false;
     show();
     await writing;
     if (version !== storageVersion) return;
@@ -131,10 +163,35 @@ export function bindDraftRecovery<T>(root: HTMLElement, editor: {
     } finally { queue(); }
   }
 
-  function reportError() {
-    failedSave = editor.signature() !== clean;
+  function reportError(error?: unknown) {
+    const version = storageVersion;
+    const token = ++errorToken;
+    const stillDirty = editor.signature() !== clean;
+    failedSave = stillDirty;
+    if (stillDirty) {
+      failedQuota = isQuotaExceededError(error);
+      failedMessage = failedQuota
+        ? formatQuotaErrorMessage("draft")
+        : "The draft could not be saved. Check browser storage availability.";
+    } else {
+      failedQuota = false;
+      failedMessage = "";
+    }
     show();
-    toast("The draft could not be saved. Check browser storage availability.", true);
+    void describeStorageError(
+      error,
+      "draft",
+      "The draft could not be saved. Check browser storage availability.",
+    ).then((info) => {
+      if (version !== storageVersion || token !== errorToken) return;
+      if (stillDirty && !failedSave) return;
+      if (stillDirty) {
+        failedQuota = info.quotaExceeded;
+        failedMessage = info.message;
+        show();
+      }
+      toast(info.message, true);
+    });
   }
 
   return { sync, queue, submitted };

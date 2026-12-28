@@ -23,6 +23,28 @@ export function referenceTokens(
     target = Math.sqrt(resolution * resolution * ratio);
   return roundEven(target / 32) * 2 * (roundEven(target / ratio / 32) * 2);
 }
+export function autoDimensionsFromReference(
+  refWidth: number,
+  refHeight: number,
+  resolution: number,
+): { width: number; height: number } {
+  const ratio = refWidth / refHeight;
+  const targetArea = Math.min(resolution * resolution, 4_500_000);
+  const rawWidth = Math.sqrt(targetArea * ratio);
+  const rawHeight = rawWidth / ratio;
+  let width = Math.max(256, Math.min(4096, roundEven(rawWidth / 32) * 32));
+  let height = Math.max(256, Math.min(4096, roundEven(rawHeight / 32) * 32));
+  while (width * height > 4_500_000) {
+    if (width >= height && width > 256) {
+      width -= 32;
+    } else if (height > 256) {
+      height -= 32;
+    } else {
+      break;
+    }
+  }
+  return { width, height };
+}
 export function textBound(text: string, references: number): number {
   return new TextEncoder().encode(text).length + 128 + 16 * references;
 }
@@ -43,7 +65,15 @@ export function estimate(
   );
   const prefix = text + imageTokens,
     negativePrefix = negativeText ? negativeText + imageTokens : 0;
-  const target = (input.width / 16) * (input.height / 16),
+  const { width: outWidth, height: outHeight } =
+    input.aspect_ratio === "auto" && sizes.length > 0
+      ? autoDimensionsFromReference(
+          sizes[sizes.length - 1].width,
+          sizes[sizes.length - 1].height,
+          input.output_resolution,
+        )
+      : { width: input.width, height: input.height };
+  const target = Math.floor(outWidth / 16) * Math.floor(outHeight / 16),
     branches = input.true_cfg_scale > 1 ? 2 : 1;
   const kv = input.use_kv_cache ? (prefix + negativePrefix) * 524288 : 0;
   const activations = (prefix + negativePrefix + target * branches) * 131072;
@@ -54,7 +84,7 @@ export function estimate(
     ((input.num_images - 1) * GiB) / 2;
   const conditioning =
     Math.max(prefix, negativePrefix) * 64 * 4096 * 2 + 3 * GiB;
-  const pixels = input.width * input.height * 16;
+  const pixels = outWidth * outHeight * 16;
   const tensors = { conditioning, denoising: seq, decoding: seq + pixels };
   const batchTensors = {
     conditioning,

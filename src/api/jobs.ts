@@ -4,6 +4,7 @@ import { inspectOutputIdentity } from './output-identity';
 import { hasKnownRequest } from './request-metadata';
 import { captureProtocolResponse, captureReceivedResponse, quarantineSavedDuplicates } from './response-capture';
 import { hasAllDeliveredImages, hasAllReceivedImages } from "../storage/job-summary";
+import { describeStorageError } from "../storage/quota";
 import { RunpodHttpError, SubmissionNotSent, WorkerError } from "./runpod";
 import { SubmissionGuard } from "../generation/submission-guard";
 import type { Input } from "./contract";
@@ -49,6 +50,8 @@ export interface SavedJob {
   cancelRequested?: boolean;
   cancelError?: string;
   storageError?: boolean;
+  storageQuotaExceeded?: boolean;
+  storageErrorMessage?: string;
   decodeFailures?: boolean;
   pendingResults?: ResultImage[];
 }
@@ -136,6 +139,7 @@ export class JobManager {
     limit = 12,
     private repository?: {
       save: (record: SavedJob, limit: number) => Promise<void>;
+      markStorageError?: (record: SavedJob) => Promise<void>;
     },
     private process?: (snapshot: InpaintSnapshot, blob: Blob) => Promise<Blob>,
     readonly guard = new SubmissionGuard(),
@@ -149,13 +153,21 @@ export class JobManager {
   private async persist(record: SavedJob) {
     try {
       record.storageError = false;
+      record.storageQuotaExceeded = false;
+      record.storageErrorMessage = undefined;
       await this.repository?.save(record, this.limit);
       return true;
-    } catch {
+    } catch (error) {
       record.storageError = true;
-      this.hooks.storageError(
+      const info = await describeStorageError(
+        error,
+        "job",
         "Browser history could not be saved (storage full or unavailable). Download your result.",
       );
+      record.storageQuotaExceeded = info.quotaExceeded;
+      record.storageErrorMessage = info.message;
+      await this.repository?.markStorageError?.(record).catch(() => {});
+      this.hooks.storageError(info.message);
       return false;
     }
   }

@@ -76,10 +76,33 @@ async function putNow(store: StoreName, value: any) {
       return;
     }
   } catch (error) {
-    await session.put(store, value);
+    if (store === "jobs" && value && typeof value === "object") {
+      await session.put(store, { ...value, storageError: true });
+    } else {
+      await session.put(store, value);
+    }
     throw error;
   }
   await session.put(store, value);
+}
+export function markJobStorageError(record: SavedJob): Promise<void> {
+  const snapshot = structuredClone({
+    ...record,
+    storageError: true,
+  });
+  return mutate(async () => {
+    const cached = session.get<SavedJob>("jobs", snapshot.id);
+    if (cached) {
+      await session.put("jobs", {
+        ...cached,
+        storageError: true,
+        storageQuotaExceeded: snapshot.storageQuotaExceeded,
+        storageErrorMessage: snapshot.storageErrorMessage,
+      });
+    } else {
+      await session.put("jobs", snapshot);
+    }
+  });
 }
 export async function getJob(id: string): Promise<SavedJob | undefined> {
   const cached = session.get<SavedJob>("jobs", id);
@@ -91,7 +114,7 @@ export async function getJob(id: string): Promise<SavedJob | undefined> {
       saved.results?.length || saved.pendingResults?.length || saved.receivedResponses?.length))
     selected = await disk.mergeJobImages(saved, cached);
   else if (saved?.results?.length && !cached?.results?.length) selected = saved;
-  else if (!cached?.results?.length && !cached?.input.prompt && saved?.input.prompt) selected = saved;
+  else if (!cached?.results?.length && !cached?.input?.prompt && saved?.input?.prompt) selected = saved;
   if (selected && repairing) {
     await quarantineSavedDuplicates(selected);
     try { await put('jobs', selected); }
@@ -161,12 +184,16 @@ async function trimHistoryNow(limit: number) {
     if (!persistent || await disk.removeEmptyFailure(record.id)) session.removeEmptyFailure(record.id);
   }
 }
-export function saveProfile(endpoint: string, profile: unknown) {
+export function saveProfile(endpoint: string, profile: unknown): boolean {
   profiles.set(endpoint, profile);
-  if (persistent) disk.saveProfile(endpoint, profile);
+  return persistent ? disk.saveProfile(endpoint, profile) : true;
 }
 export function loadProfile(endpoint: string) {
   return (
     profiles.get(endpoint) ?? (persistent ? disk.loadProfile(endpoint) : null)
   );
+}
+export function clearProfile(endpoint: string): boolean {
+  profiles.delete(endpoint);
+  return persistent ? disk.clearProfile(endpoint) : true;
 }

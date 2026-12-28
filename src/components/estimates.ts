@@ -75,6 +75,8 @@ export function renderEstimates(
     actualRoute === "parallel"
       ? current.memory.safeParallelPeak
       : current.memory.safePeak;
+  const existing = container.querySelector<HTMLDetailsElement>(".memory-details");
+  const detailsOpen = existing ? existing.open : container.dataset.detailsOpen === "true";
   container.replaceChildren();
   container.append(
     node("p", "vram-caption", "Current request · buffered peak"),
@@ -143,6 +145,12 @@ export function renderEstimates(
   container.append(predicted);
 
   const details = node("details", "memory-details");
+  details.open = detailsOpen;
+  container.dataset.detailsOpen = String(detailsOpen);
+  details.addEventListener("toggle", () => {
+    if (details.isConnected)
+      container.dataset.detailsOpen = String(details.open);
+  });
   details.append(node("summary", "", "Compare 1–4 images & phase peaks"));
   const comparison = node("table", "batch-comparison");
   comparison.innerHTML =

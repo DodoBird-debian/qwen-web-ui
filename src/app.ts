@@ -23,11 +23,13 @@ import { discardSeries, openSeries, recoveredJob, restoreSeriesJobMetadata, save
 import { hasKnownRequest } from './api/request-metadata';
 import {
   getJob,
+  markJobStorageError,
   put,
   trimHistory,
   setPersistence,
   persistenceEnabled,
 } from "./storage/db";
+import { describeStorageError } from "./storage/quota";
 import { bindHistory } from "./components/history";
 import { hasReceivedOutput } from './storage/job-summary';
 import { ImageHistory } from "./components/image-history";
@@ -49,6 +51,7 @@ import { ResultsPanel } from "./components/results";
 import { $, button, node, toast, download, uid } from "./lib/dom";
 import {
   DEFAULTS,
+  DELIVERY_POLICIES,
   MAX_REQUEST_BYTES,
   normalizeInput,
   prepare,
@@ -56,9 +59,13 @@ import {
   nextSeed,
   type Input,
 } from "./api/contract";
-import { json, parseJson, LosslessNumber } from "./api/json";
+import { exactInteger, json, parseJson, LosslessNumber } from "./api/json";
 import { RunpodClient } from "./api/runpod";
 import { JobManager, type SavedJob, type ResultImage } from "./api/jobs";
+import {
+  AUTO_FIT_THRESHOLD_BYTES,
+  autoFitReferences,
+} from "./references/auto-fit";
 import {
   loadReference,
   releaseReference,
@@ -98,15 +105,24 @@ let profileManual = false;
 let endpoint = "",
   working = false,
   submitting = false,
+  autoFitting = false,
   version = 0,
   refreshTimer: ReturnType<typeof setTimeout>;
 function workerOffload() {
   return connections.offload(endpoint);
 }
-function endpointProfile(): Profile {
-  const selected = selectProfile(endpoint, modelProfiles[connections.model], loadProfile(endpoint), workerOffload());
+function endpointProfile(ignoreSaved = false): Profile {
+  const selected = selectProfile(
+    endpoint,
+    modelProfiles[connections.model],
+    ignoreSaved ? undefined : loadProfile(endpoint),
+    workerOffload(),
+  );
   profileManual = selected.manual;
   return selected.profile;
+}
+function bytesLabel(bytes: number): string {
+  return `${(bytes / 1_000_000).toFixed(2)} MB`;
 }
 let ready:
   | {
@@ -159,6 +175,7 @@ const manager = new JobManager(
       await put("jobs", record);
       await trimHistory(limit);
     },
+    markStorageError: markJobStorageError,
   },
   composite,
   submissionGuard,
@@ -168,6 +185,7 @@ const activity = new GenerationActivity($("#generation-activity"), {
   resume: async () => { if (manager.current) await resume(manager.current); },
   finish: () => runner?.stop(),
   pause: () => manager.pause(),
+  openHistory: () => $("#history-open").click(),
 });
 
 async function stopGeneration() {
@@ -309,10 +327,14 @@ $("#persist-browser").addEventListener("change", async () => {
   try {
     await setPersistence(enabled);
     if (enabled) {
-      saveProfile(endpoint, profile);
+      if (profileManual) saveProfile(endpoint, profile);
       if (endpoint) connections.persist();
     }
-    localStorage.setItem("qwen-storage-enabled", String(enabled));
+    try {
+      localStorage.setItem("qwen-storage-enabled", String(enabled));
+    } catch {
+      /* Optional preference; persistence transition still completes. */
+    }
     storageNote();
     if (enabled && !working) await restorePendingSubmission();
     await drafts?.sync();
@@ -618,11 +640,15 @@ function renderRefs() {
   renderReferences($("#references"), references, offset, {
     insert: (index) => insertAtCaret(prompt, `<image${index + offset + 1}>`),
     move: (index, delta) => {
+      const target = index + delta;
+      if (
+        index < 0 || index >= references.length ||
+        target < 0 || target >= references.length ||
+        target === index
+      ) return;
       const previous = [...ordered()];
-      [references[index], references[index + delta]] = [
-        references[index + delta],
-        references[index],
-      ];
+      const [moved] = references.splice(index, 1);
+      references.splice(target, 0, moved);
       rebind(previous);
       renderRefs();
       scheduleRefresh();
@@ -785,6 +811,186 @@ function compressionDialog(index: number) {
   );
 }
 
+async function runAutoFitReferences() {
+  if (autoFitting || !references.length) return;
+  const snapshotRefs = [...references];
+  const helper = $("#reference-budget-helper");
+  const buttons = [
+    $<HTMLButtonElement>("#auto-fit-references"),
+    $<HTMLButtonElement>("#validation-auto-fit"),
+  ];
+  autoFitting = true;
+  for (const btn of buttons) {
+    btn.disabled = true;
+    btn.textContent = "Auto-fitting references…";
+  }
+  helper.setAttribute("aria-busy", "true");
+  try {
+    const rawBase = rawInput();
+    let guideRefs: Reference[] = [];
+    let instructionPrefix = "";
+    if (mode === "inpaint" && editor.loaded) {
+      try {
+        const padding = Number($<HTMLInputElement>("#crop-padding").value),
+          feather = Number($<HTMLInputElement>("#mask-feather").value);
+        const crop = $<HTMLInputElement>("#crop-mask").checked && !expansion();
+        const value = await preparationCache.get(editor, {
+          width: rawBase.width,
+          height: rawBase.height,
+          crop,
+          padding,
+          feather,
+          expansion: expansion(),
+        });
+        guideRefs = value.references;
+        instructionPrefix = `${$<HTMLTextAreaElement>("#inpaint-instruction").value}\n${regionInstructions(editor, !!expansion())}\nRequested edit: `;
+      } catch {
+        /* Fall back to user references if inpaint guides cannot be prepared. */
+      }
+    }
+    const bindings = referenceBindings();
+    const shared = rawBase.prompt.trim();
+    const comparingPrompts = runControls.kind === "variants";
+    let compiledNegative = rawBase.negative_prompt;
+    if (compiledNegative !== undefined) {
+      try {
+        compiledNegative = compilePrompt(compiledNegative, bindings);
+      } catch {
+        /* Keep raw negative prompt when measuring payload size. */
+      }
+    }
+    const variantPrompts: string[] = [];
+    if (comparingPrompts) {
+      for (const line of variants.value
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)) {
+        const divider = line.indexOf("|");
+        if (divider < 0) continue;
+        const instruction = line.slice(divider + 1).trim();
+        if (!instruction) continue;
+        const combined =
+          instructionPrefix + (shared ? shared + "\n\n" : "") + instruction;
+        try {
+          variantPrompts.push(compilePrompt(combined, bindings));
+        } catch {
+          variantPrompts.push(combined);
+        }
+      }
+    }
+    let basePrompt: string;
+    if (comparingPrompts) {
+      basePrompt = "Prompt comparison";
+    } else {
+      try {
+        basePrompt = compilePrompt(instructionPrefix + rawBase.prompt, bindings);
+      } catch {
+        basePrompt = rawBase.prompt;
+      }
+    }
+    const encoder = new TextEncoder();
+    const serializeBytes = (input: Input) =>
+      encoder.encode(
+        json({
+          input: {
+            ...input,
+            seed: /^-?\d+$/.test(input.seed)
+              ? new LosslessNumber(BigInt(input.seed).toString())
+              : input.seed,
+          },
+        }),
+      ).length;
+    const measureBytes = (candidateUserRefs: Reference[]) => {
+      const allImages = [...guideRefs, ...candidateUserRefs].map(
+        (r) => r.base64,
+      );
+      if (comparingPrompts && variantPrompts.length) {
+        const seed = rawBase.seed === "-1" ? "0" : rawBase.seed;
+        return Math.max(
+          ...variantPrompts.map((variantPrompt) =>
+            serializeBytes({
+              ...rawBase,
+              prompt: variantPrompt,
+              negative_prompt: compiledNegative,
+              seed,
+              num_images: 1,
+              images: allImages,
+            }),
+          ),
+        );
+      }
+      return serializeBytes({
+        ...rawBase,
+        prompt: basePrompt,
+        negative_prompt: compiledNegative,
+        images: allImages,
+      });
+    };
+    const result = await autoFitReferences(snapshotRefs, {
+      outputResolution: settings.read().output_resolution,
+      targetBytes: MAX_REQUEST_BYTES,
+      measureBytes,
+    });
+    const mutated =
+      references.length !== snapshotRefs.length ||
+      references.some((r, i) => r !== snapshotRefs[i]);
+    if (mutated) {
+      result.references.forEach((candidate, i) => {
+        if (candidate !== snapshotRefs[i]) releaseReference(candidate);
+      });
+      toast("References changed while auto-fitting; no changes were applied.");
+      return;
+    }
+    for (let i = 0; i < references.length; i++) {
+      if (result.references[i] !== references[i]) {
+        const live = references[i];
+        const next = {
+          ...result.references[i],
+          alias: live.alias,
+          role: live.role,
+        };
+        releaseReference(live);
+        references[i] = next;
+      }
+    }
+    renderRefs();
+    scheduleRefresh();
+    if (result.fitted && result.changedCount > 0) {
+      toast(
+        `Auto-fit complete: ${bytesLabel(result.beforeBytes)} → ${bytesLabel(result.afterBytes)} (${result.changedCount} of ${references.length} references updated).`,
+      );
+    } else if (!result.fitted && result.changedCount > 0) {
+      toast(
+        `Reduced payload from ${bytesLabel(result.beforeBytes)} to ${bytesLabel(result.afterBytes)} (${result.changedCount} updated), but request still exceeds 10 MB.`,
+        true,
+      );
+    } else {
+      toast(
+        result.fitted
+          ? "Request is already within 10 MB."
+          : "Could not reduce references further; remove a reference or shorten the prompt.",
+        !result.fitted,
+      );
+    }
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    autoFitting = false;
+    for (const btn of buttons) {
+      btn.disabled = false;
+      btn.textContent = "Auto-fit references to 10 MB";
+    }
+    helper.removeAttribute("aria-busy");
+    scheduleRefresh();
+  }
+}
+$("#auto-fit-references").addEventListener("click", () => {
+  void runAutoFitReferences();
+});
+$("#validation-auto-fit").addEventListener("click", () => {
+  void runAutoFitReferences();
+});
+
 function rawInput(): Input {
   const input: Input = { ...settings.read(), prompt: prompt.value, images: [] };
   if (input.true_cfg_scale > 1) input.negative_prompt = negative.value;
@@ -873,7 +1079,7 @@ function scheduleRefresh() {
 async function refresh() {
   renderMode();
   renderSubmissionGuard();
-  syncGPUInputs(profile, workerOffload());
+  syncGPUInputs(profile, workerOffload(), profileManual);
   const configured = modelProfiles[connections.model];
   $("#gpu-profile-note").textContent = profileDescription(profile, profileManual,
     configured?.endpointId === endpoint ? configured : undefined);
@@ -989,6 +1195,17 @@ async function refresh() {
     $("#inline-payload").title = `${bytes.toLocaleString()} serialized request bytes`;
     $("#payload-message").textContent =
       `${bytes.toLocaleString()} bytes · ${Math.max(0, MAX_REQUEST_BYTES - bytes).toLocaleString()} remaining. Includes guides and base64.`;
+    const showAutoFit =
+      references.length > 0 && (bytes > AUTO_FIT_THRESHOLD_BYTES || autoFitting);
+    $("#reference-budget-helper").hidden = !showAutoFit;
+    $("#validation-actions").hidden = !showAutoFit;
+    if (bytes > MAX_REQUEST_BYTES) {
+      $("#reference-budget-status").textContent =
+        `Request is ${bytesLabel(bytes)} (exceeds 10.00 MB cap).`;
+    } else if (bytes > AUTO_FIT_THRESHOLD_BYTES) {
+      $("#reference-budget-status").textContent =
+        `Request is ${bytesLabel(bytes)} / 10.00 MB (approaching cap).`;
+    }
   };
   showPayload(new TextEncoder().encode(body).length);
   try {
@@ -1104,7 +1321,11 @@ function selectTool(tool: Tool) {
   editor.tool = tool;
   document
     .querySelectorAll<HTMLElement>("[data-tool]")
-    .forEach((item) => item.classList.toggle("active", item.dataset.tool === tool));
+    .forEach((item) => {
+      const active = item.dataset.tool === tool;
+      item.classList.toggle("active", active);
+      item.setAttribute("aria-pressed", String(active));
+    });
   editor.updateCursor();
 }
 for (const element of document.querySelectorAll<HTMLElement>("[data-tool]"))
@@ -1237,7 +1458,7 @@ function hasConnection() {
 const refreshConnection = bindConnection({
   connections,
   connect: (model, id, key) => {
-    if (endpoint) saveProfile(endpoint, profile);
+    if (endpoint && profileManual) saveProfile(endpoint, profile);
     connections.connect(model, id, key);
     endpoint = connections.current.endpoint;
     profile = endpointProfile();
@@ -1254,6 +1475,10 @@ bindGPUConfig({
   setProfile: (value) => {
     profile = value;
     profileManual = true;
+  },
+  resetProfile: () => {
+    profile = endpointProfile(true);
+    return profile;
   },
   change: scheduleRefresh,
 });
@@ -1527,9 +1752,16 @@ function verifyUnknownSeries() {
           .filter(cell => uncertain.some(([key]) => key === cell.id))
           .map(cell => cell.input.seed));
         const returned = candidate.output?.images;
+        const returnedSeeds = Array.isArray(returned) ? returned.map(image => {
+          try {
+            return exactInteger(image?.seed_str ?? image?.seed, "returned seed");
+          } catch {
+            return undefined;
+          }
+        }) : [];
         if (!Array.isArray(returned) || !returned.length || returned.length > expectedSeeds.size ||
-          returned.some(image => !expectedSeeds.has(String(image?.seed))) ||
-          new Set(returned.map(image => String(image?.seed))).size !== returned.length) {
+          returnedSeeds.some(seed => !seed || !expectedSeeds.has(seed)) ||
+          new Set(returnedSeeds).size !== returned.length) {
           throw new Error("This job's returned seeds do not match the unconfirmed series request.");
         }
         job = recoveredJob(journal, current.plan, uncertain, id, Date.now());
@@ -1667,10 +1899,32 @@ async function resume(record: SavedJob, refresh = false) {
     saved = await restoreSeriesJobMetadata(record.endpoint, record.runpodId, saved ?? record, pending?.seriesId);
     if (!refresh && saved?.results?.length && !saved.protocolError && !saved.decodeFailures && saved.results.length >= saved.input.num_images &&
         !(saved.inpaint && saved.results.some(image => !image.composite))) {
-      if (saved.storageError) {
+      if (saved.storageError || record.storageError) {
         saved.storageError = false;
+        saved.storageQuotaExceeded = false;
+        saved.storageErrorMessage = undefined;
         try { await put("jobs", saved); }
-        catch (error) { saved.storageError = true; throw error; }
+        catch (error) {
+          const info = await describeStorageError(
+            error,
+            "job",
+            "Browser history could not be saved (storage full or unavailable). Download your result.",
+          );
+          saved.storageError = true;
+          saved.storageQuotaExceeded = info.quotaExceeded;
+          saved.storageErrorMessage = info.message;
+          await markJobStorageError(saved).catch(() => {});
+          if (manager.current?.id === saved.id) {
+            manager.current = saved;
+            showJob(saved);
+          } else if (record.id === saved.id) {
+            record.storageError = true;
+            record.storageQuotaExceeded = info.quotaExceeded;
+            record.storageErrorMessage = info.message;
+          }
+          toast(info.message, true);
+          return;
+        }
       }
       await submissionGuard.finishSubmission(saved.endpoint, saved.runpodId);
       if (manager.current?.id === saved.id) {
@@ -1881,6 +2135,8 @@ async function restoreProject(project: WorkspaceProject) {
       typeof project.input.transparent !== 'boolean' || typeof project.input.use_kv_cache !== 'boolean' ||
       !['png', 'jpeg', 'webp'].includes(project.input.output_format) ||
       (project.input.negative_prompt !== undefined && typeof project.input.negative_prompt !== 'string') ||
+      (project.input.delivery_policy !== undefined && !DELIVERY_POLICIES.includes(project.input.delivery_policy)) ||
+      (project.input.transparent_prompt_wrap !== undefined && typeof project.input.transparent_prompt_wrap !== 'boolean') ||
       typeof project.crop !== 'boolean' || typeof project.padding !== 'string' || typeof project.feather !== 'string' ||
       (project.instruction !== undefined && typeof project.instruction !== 'string') ||
       (project.expansion && ['left', 'right', 'top', 'bottom', 'seam']
@@ -1951,6 +2207,7 @@ drafts = bindDraftRecovery<EditorDraft>($("#draft-recovery"), {
     negative.value = draft.negative;
     scheduleRefresh();
   },
+  openHistory: () => $("#history-open").click(),
 });
 
 bindHistory({

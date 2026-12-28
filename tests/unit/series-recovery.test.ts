@@ -61,6 +61,72 @@ describe('saved series result reconciliation', () => {
       expect(resolveSavedCell(plan().cells[1], state(original), job, 'ep', 'base')).toMatchObject({ status: 'unavailable', result: undefined });
     });
 
+  it('blocks saved frames when delivery_policy or transparent_prompt_wrap mismatches and accepts default-equivalent values', () => {
+    const withDelivery = (cellPolicy: typeof input.delivery_policy, jobPolicy: typeof input.delivery_policy) => {
+      const p = planSeries({ ...input, ...(cellPolicy !== undefined ? { delivery_policy: cellPolicy } : {}) }, 2, 2);
+      const base = saved();
+      const job: SavedJob = {
+        ...base,
+        input: { ...p.requests[0].prepared.input },
+      };
+      if (jobPolicy === undefined) delete job.input.delivery_policy;
+      else job.input.delivery_policy = jobPolicy;
+      return { cell: p.cells[1], prev: state(base), job };
+    };
+
+    // Mismatched delivery_policy values
+    const strictVsUndefined = withDelivery(undefined, 'strict');
+    expect(resolveSavedCell(strictVsUndefined.cell, strictVsUndefined.prev, strictVsUndefined.job, 'ep', 'base'))
+      .toMatchObject({ status: 'unavailable', result: undefined });
+
+    const strictVsFit = withDelivery('fit', 'strict');
+    expect(resolveSavedCell(strictVsFit.cell, strictVsFit.prev, strictVsFit.job, 'ep', 'base'))
+      .toMatchObject({ status: 'unavailable', result: undefined });
+
+    const losslessVsNoResize = withDelivery('no_resize', 'lossless_only');
+    expect(resolveSavedCell(losslessVsNoResize.cell, losslessVsNoResize.prev, losslessVsNoResize.job, 'ep', 'base'))
+      .toMatchObject({ status: 'unavailable', result: undefined });
+
+    // Default-equivalent delivery_policy values ("fit" vs undefined)
+    const fitVsUndefined = withDelivery(undefined, 'fit');
+    expect(resolveSavedCell(fitVsUndefined.cell, fitVsUndefined.prev, fitVsUndefined.job, 'ep', 'base'))
+      .toMatchObject({ status: 'completed', result: fitVsUndefined.job.results![1] });
+
+    const undefinedVsFit = withDelivery('fit', undefined);
+    expect(resolveSavedCell(undefinedVsFit.cell, undefinedVsFit.prev, undefinedVsFit.job, 'ep', 'base'))
+      .toMatchObject({ status: 'completed', result: undefinedVsFit.job.results![1] });
+
+    const withWrap = (cellWrap: boolean | undefined, jobWrap: boolean | undefined) => {
+      const p = planSeries({ ...input, transparent: true, ...(cellWrap !== undefined ? { transparent_prompt_wrap: cellWrap } : {}) }, 2, 2);
+      const base = saved();
+      const job: SavedJob = {
+        ...base,
+        input: { ...p.requests[0].prepared.input },
+      };
+      if (jobWrap === undefined) delete job.input.transparent_prompt_wrap;
+      else job.input.transparent_prompt_wrap = jobWrap;
+      return { cell: p.cells[1], prev: state(base), job };
+    };
+
+    // Mismatched transparent_prompt_wrap values (false vs true/undefined)
+    const falseVsUndefined = withWrap(undefined, false);
+    expect(resolveSavedCell(falseVsUndefined.cell, falseVsUndefined.prev, falseVsUndefined.job, 'ep', 'base'))
+      .toMatchObject({ status: 'unavailable', result: undefined });
+
+    const falseVsTrue = withWrap(true, false);
+    expect(resolveSavedCell(falseVsTrue.cell, falseVsTrue.prev, falseVsTrue.job, 'ep', 'base'))
+      .toMatchObject({ status: 'unavailable', result: undefined });
+
+    // Default-equivalent transparent_prompt_wrap values (true vs undefined)
+    const trueVsUndefined = withWrap(undefined, true);
+    expect(resolveSavedCell(trueVsUndefined.cell, trueVsUndefined.prev, trueVsUndefined.job, 'ep', 'base'))
+      .toMatchObject({ status: 'completed', result: trueVsUndefined.job.results![1] });
+
+    const undefinedVsTrue = withWrap(true, undefined);
+    expect(resolveSavedCell(undefinedVsTrue.cell, undefinedVsTrue.prev, undefinedVsTrue.job, 'ep', 'base'))
+      .toMatchObject({ status: 'completed', result: undefinedVsTrue.job.results![1] });
+  });
+
   it('never uses a same-seed result for another comparison request', () => {
     const grid = planGrid(input, 'cfg', '1,2', 'none', '', '', 1);
     const job: SavedJob = { ...saved(), input: grid.requests[0].prepared.input, results: [saved().results![0]] };

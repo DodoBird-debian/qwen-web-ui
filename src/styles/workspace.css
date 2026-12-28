@@ -51,7 +51,8 @@
   gap: 10px;
   font-size: 13px;
 }
-.generation-elapsed {
+.generation-elapsed,
+.generation-timings {
   font-size: 11px;
   color: #b2bfa7;
   font-variant-numeric: tabular-nums;
@@ -206,10 +207,12 @@
   padding: 12px 0 8px;
   font-size: 12px;
   min-height: 82px;
-  outline: none;
   box-shadow: none;
   color: #e0e8db;
   resize: vertical;
+}
+.composer textarea:focus:not(:focus-visible) {
+  outline: none;
 }
 .composer textarea::placeholder {
   color: #737e6c;

@@ -12,6 +12,7 @@
 .source-picker img { width: 100%; height: 110px; object-fit: contain; }
 .composer .validation { font-size: 12px; padding-top: 8px; padding-bottom: 8px; overflow-wrap: anywhere; }
 .composer .validation:empty { padding: 0; }
+.validation-actions { margin-top: 4px; }
 .negative-discovery { display: flex; flex-direction: column; align-items: start; gap: 3px; margin: 8px 0; }
 .negative-discovery:has(button[hidden]) { display: none; }
 .negative-discovery small { font-size: 10px; }

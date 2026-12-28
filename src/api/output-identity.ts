@@ -18,10 +18,17 @@ export function inspectOutputIdentity(output: any, job: SavedJob) {
   const duplicates = new Set([...counts].filter(([, count]) => count > 1).map(([seed]) => seed));
   if (duplicates.size) issues.push('Worker returned duplicate image seeds.');
   const known = hasKnownRequest(job);
-  const expected = known && /^\d+$/.test(job.input.seed)
-    ? new Set(Array.from({ length: job.input.num_images }, (_, i) => nextSeed(job.input.seed, i))) : undefined;
+  const expectedCount = job.input.seeds?.length || job.input.num_images;
+  const expectedOrder = known
+    ? (job.input.seeds?.length
+        ? job.input.seeds
+        : /^\d+$/.test(job.input.seed)
+          ? Array.from({ length: job.input.num_images }, (_, i) => nextSeed(job.input.seed, i))
+          : undefined)
+    : undefined;
+  const expected = expectedOrder ? new Set(expectedOrder) : undefined;
   if (expected && seeds.some(seed => seed && !expected.has(seed))) issues.push('Worker returned unexpected image seeds.');
-  if (output.images.length > 4 || (known && output.images.length > job.input.num_images))
+  if (output.images.length > 4 || (known && output.images.length > expectedCount))
     issues.push('Worker returned an unexpected image count.');
   let delivery: SeedDelivery[] | undefined;
   try {
@@ -29,15 +36,15 @@ export function inspectOutputIdentity(output: any, job: SavedJob) {
     if (delivery && (delivery.some(row => row.returned !== seeds.includes(row.seed)) ||
         seeds.some(seed => seed && !delivery!.some(row => row.seed === seed && row.returned))))
       issues.push('Returned images do not match delivery metadata.');
-    if (delivery && ((known && delivery.length !== job.input.num_images) ||
-        (expected && delivery.some(row => !expected.has(row.seed))) ||
-        delivery.some((row, i) => row.seed !== nextSeed(delivery![0].seed, i))))
+    if (delivery && ((known && delivery.length !== expectedCount) ||
+        (expectedOrder && (delivery.length !== expectedOrder.length ||
+          delivery.some((row, i) => row.seed !== expectedOrder[i])))))
       issues.push('Delivery seeds do not match the submitted request.');
   } catch (error) { issues.push((error as Error).message); }
   const summary = output.delivery;
   if (summary && ['requested_images', 'returned_images', 'partial'].some(key => summary[key] !== undefined)) {
     if (!Number.isInteger(summary.requested_images) || summary.requested_images < 1 || summary.requested_images > 4 ||
-        (known && summary.requested_images !== job.input.num_images) ||
+        (known && summary.requested_images !== expectedCount) ||
         summary.returned_images !== output.images.length ||
         summary.partial !== (output.images.length < summary.requested_images) ||
         output.images.length > summary.requested_images ||

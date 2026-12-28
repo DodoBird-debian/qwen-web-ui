@@ -128,4 +128,27 @@ describe("worker request contract", () => {
       expect((error as WorkerError).retryable).toBe(false);
     }
   });
+  it("omits undefined transparent_prompt_wrap and serializes delivery_policy with transparent_prompt_wrap", () => {
+    const normalized = normalizeInput({
+      prompt: "x",
+      transparent_prompt_wrap: undefined,
+    });
+    expect("transparent_prompt_wrap" in normalized).toBe(false);
+    expect(normalized.transparent_prompt_wrap).toBeUndefined();
+
+    const prepared = prepare({
+      prompt: "x",
+      delivery_policy: "lossless_only",
+      transparent: true,
+      transparent_prompt_wrap: false,
+    });
+    expect(prepared.input.delivery_policy).toBe("lossless_only");
+    expect(prepared.input.transparent).toBe(true);
+    expect(prepared.input.transparent_prompt_wrap).toBe(false);
+
+    const parsed = parseJson(prepared.body);
+    expect(parsed.input.delivery_policy).toBe("lossless_only");
+    expect(parsed.input.transparent).toBe(true);
+    expect(parsed.input.transparent_prompt_wrap).toBe(false);
+  });
 });

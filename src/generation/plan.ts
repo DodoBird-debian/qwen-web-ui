@@ -194,6 +194,8 @@ export function planGrid(
   batch = 1,
   random = randomSeed,
 ): GenerationPlan {
+  if (!Number.isInteger(batch) || batch < 1 || batch > 4)
+    throw new Error("Images per request must be an integer from 1 to 4.");
   if (x === y) throw new Error("Choose different comparison axes.");
   const xs = axisValues(x, xText),
     ys = y === "none" ? [""] : axisValues(y, yText);

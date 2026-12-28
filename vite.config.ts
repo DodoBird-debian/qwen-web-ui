@@ -24,17 +24,24 @@ export default defineConfig(({ mode }) => {
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
         const pathname = request.url?.split("?")[0] || "";
-        if (pathname.startsWith("/api/runpod/")) {
+        if (pathname.startsWith("/api/runpod")) {
           const match = /^\/api\/runpod\/([A-Za-z0-9_-]+)\/(run|health|status\/[A-Za-z0-9_-]+|cancel\/[A-Za-z0-9_-]+)$/.exec(pathname);
           if (!match) {
             response.statusCode = 404;
             response.end();
             return;
           }
-          const action = match[2];
+          const [, endpoint, action] = match;
           const allowedMethod = action === "run" || action.startsWith("cancel/") ? "POST" : "GET";
           if (request.method !== allowedMethod) {
             response.statusCode = 405;
+            response.end();
+            return;
+          }
+          const override = request.headers["x-runpod-api-key"];
+          const key = typeof override === "string" && override && !/[\r\n]/.test(override) ? override : defaults.get(endpoint);
+          if (!key) {
+            response.statusCode = 401;
             response.end();
             return;
           }
@@ -64,13 +71,13 @@ export default defineConfig(({ mode }) => {
       "/api/runpod": {
         target: "https://api.runpod.ai",
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/runpod/, "/v2"),
+        rewrite: (path) => path.split("?")[0].replace(/^\/api\/runpod/, "/v2"),
         configure(proxy) {
           proxy.on("proxyReq", (request, incoming) => {
             const pathname = (incoming.url || "").split("?")[0];
             const endpoint = /^\/(?:api\/runpod|v2)\/([A-Za-z0-9_-]+)\/(?:run|health|status\/[A-Za-z0-9_-]+|cancel\/[A-Za-z0-9_-]+)$/.exec(pathname)?.[1];
             const override = incoming.headers["x-runpod-api-key"];
-            const key = typeof override === "string" && override ? override : defaults.get(endpoint || "");
+            const key = typeof override === "string" && override && !/[\r\n]/.test(override) ? override : defaults.get(endpoint || "");
             request.removeHeader("Authorization");
             request.removeHeader("Cookie");
             if (key)

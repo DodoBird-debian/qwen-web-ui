@@ -21,11 +21,26 @@ export function attemptsFor(cell: CellResult): AcceptedJobLink[] {
     other.seed === link.seed && other.count === link.count) === i);
 }
 
+function sameSigmas(a: readonly number[] | undefined, b: readonly number[] | undefined): boolean {
+  if (a !== undefined && !Array.isArray(a)) return false;
+  if (b !== undefined && !Array.isArray(b)) return false;
+  const left = a && a.length > 0 ? a : undefined;
+  const right = b && b.length > 0 ? b : undefined;
+  if (!left && !right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((value, i) => value === right[i]);
+}
+
 export function sameParameters(job: SavedJob, cell: PlanCell) {
   const a = job.input, b = cell.input;
   const keys = ['prompt', 'width', 'height', 'num_inference_steps', 'output_format', 'quality',
     'transparent', 'true_cfg_scale', 'negative_prompt', 'output_resolution', 'use_kv_cache'] as const;
-  return keys.every(key => a[key] === b[key]) && Array.isArray(a.images) &&
+  return keys.every(key => a[key] === b[key]) &&
+    (a.aspect_ratio ?? undefined) === (b.aspect_ratio ?? undefined) &&
+    sameSigmas(a.sigmas, b.sigmas) &&
+    (a.delivery_policy ?? 'fit') === (b.delivery_policy ?? 'fit') &&
+    (a.transparent_prompt_wrap ?? true) === (b.transparent_prompt_wrap ?? true) &&
+    Array.isArray(a.images) &&
     a.images.length === b.images.length && a.images.every((image, i) => image === b.images[i]);
 }
 
@@ -56,7 +71,8 @@ export function resolveSavedCell(cell: PlanCell, previous: CellResult, found: Sa
   const candidate = matches.length === 1 ? matches[0] : undefined;
   const result = candidate && candidate.blob instanceof Blob && candidate.blob.size > 0 &&
     Number.isInteger(candidate.width) && Number.isInteger(candidate.height) &&
-    candidate.width > 0 && candidate.height > 0 && candidate.width <= cell.input.width && candidate.height <= cell.input.height &&
+    candidate.width > 0 && candidate.height > 0 &&
+    (cell.input.aspect_ratio === 'auto' || (candidate.width <= cell.input.width && candidate.height <= cell.input.height)) &&
     ['image/png', 'image/jpeg', 'image/webp'].includes(candidate.mime) ? candidate : undefined;
   const terminal = TERMINAL.has(found.status) || ['WORKER_ERROR', 'EXPIRED'].includes(found.status);
   if (!terminal) return { job: found, accepted, attempts, result, status: 'running', error: found.error };

@@ -67,11 +67,16 @@ export class EndpointConnections {
     if (!endpoint) return;
     return Object.values(this.presets).find(p => p.endpointId === endpoint)?.workerOffload;
   }
-  persist() {
+  persist(): boolean {
     // Keys deliberately never enter browser storage.
-    localStorage.setItem("qwen-model", this.model);
-    localStorage.setItem("qwen-endpoints", JSON.stringify({ base: this.saved.base.endpoint, turbo: this.saved.turbo.endpoint }));
-    localStorage.setItem("qwen-endpoint", this.current.endpoint);
+    try {
+      localStorage.setItem("qwen-model", this.model);
+      localStorage.setItem("qwen-endpoints", JSON.stringify({ base: this.saved.base.endpoint, turbo: this.saved.turbo.endpoint }));
+      localStorage.setItem("qwen-endpoint", this.current.endpoint);
+      return true;
+    } catch {
+      return false;
+    }
   }
   restore() {
     try {

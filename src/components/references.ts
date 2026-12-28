@@ -1,6 +1,8 @@
 import type { Reference } from "../references/images";
 import { bytesLabel, button, node } from "../lib/dom";
 
+const REFERENCE_DRAG_MIME = "application/x-qwen-reference-index";
+
 export function renderGuides(
   root: HTMLElement,
   references: Reference[],
@@ -52,11 +54,21 @@ export function renderReferences(
   const expanded = new Set([...root.querySelectorAll<HTMLDetailsElement>("details[open]")]
     .map(details => details.closest<HTMLElement>("[data-reference-id]")?.dataset.referenceId));
   root.replaceChildren();
+  let dragSourceIndex: number | null = null;
+  const clearDragState = () => {
+    dragSourceIndex = null;
+    for (const card of root.querySelectorAll<HTMLElement>(".reference-card")) {
+      card.classList.remove("dragging", "drop-before", "drop-after");
+    }
+  };
   references.forEach((reference, index) => {
     const item = node("article", "reference-card"),
       image = node("img");
     image.src = reference.url;
     image.alt = reference.name;
+    image.draggable = false;
+    item.draggable = references.length > 1;
+    item.dataset.referenceIndex = String(index);
     const main = node("div", "reference-info");
     main.append(
       node("strong", "", `<image${index + offset + 1}>`),
@@ -75,17 +87,22 @@ export function renderReferences(
     const uses=node("small", "", `${actions.uses(index)} prompt uses`); uses.dataset.referenceUses=reference.id; main.append(alias, uses);
     const tools = node("div", "reference-tools");
     const up = button("↑", () => actions.move(index, -1), "icon-button"),
-      down = button("↓", () => actions.move(index, 1), "icon-button");
+      down = button("↓", () => actions.move(index, 1), "icon-button"),
+      remove = button("×", () => actions.remove(index), "icon-button");
     up.disabled = index === 0;
     down.disabled = index === references.length - 1;
+    up.setAttribute("aria-label", `Move reference ${index + 1} up`);
     up.title = "Move reference up";
+    down.setAttribute("aria-label", `Move reference ${index + 1} down`);
     down.title = "Move reference down";
+    remove.setAttribute("aria-label", `Remove reference ${index + 1}`);
     tools.append(
       button("Insert ↗", () => actions.insert(index), "text-button"),
       button("Use as source", () => actions.source(index), "text-button"),
-      button("×", () => actions.remove(index), "icon-button"),
+      up,
+      down,
+      remove,
     );
-    tools.lastElementChild!.setAttribute("aria-label", `Remove reference ${index + 1}`);
     const details = node("details", "reference-details");
     details.open = expanded.has(reference.id);
     const summary = node("summary", "text-button", "More actions");
@@ -93,13 +110,71 @@ export function renderReferences(
     const extra = node("div", "reference-extra");
     extra.append(
       role,
-      up,
-      down,
       button("Resize / encode", () => actions.compress(index), "text-button"),
       button("Insert instruction", () => actions.helper(index), "text-button"),
       button("Find uses", () => actions.find(index), "text-button"),
     );
     details.append(summary, extra);
+    item.addEventListener("dragstart", (event) => {
+      if (
+        (event.target instanceof HTMLElement &&
+          event.target.closest("input, select, textarea, button, summary")) ||
+        document.activeElement === alias
+      ) {
+        event.preventDefault();
+        return;
+      }
+      dragSourceIndex = index;
+      event.dataTransfer?.setData(REFERENCE_DRAG_MIME, String(index));
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+      item.classList.add("dragging");
+    });
+    item.addEventListener("dragover", (event) => {
+      if (
+        dragSourceIndex === null &&
+        !event.dataTransfer?.types.includes(REFERENCE_DRAG_MIME)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      if (dragSourceIndex !== null && dragSourceIndex !== index) {
+        item.classList.toggle("drop-before", dragSourceIndex > index);
+        item.classList.toggle("drop-after", dragSourceIndex < index);
+      }
+    });
+    item.addEventListener("dragleave", (event) => {
+      if (!item.contains(event.relatedTarget as Node | null)) {
+        item.classList.remove("drop-before", "drop-after");
+      }
+    });
+    item.addEventListener("drop", (event) => {
+      if (
+        dragSourceIndex === null &&
+        !event.dataTransfer?.types.includes(REFERENCE_DRAG_MIME)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const fromIndex =
+        dragSourceIndex ??
+        Number.parseInt(
+          event.dataTransfer?.getData(REFERENCE_DRAG_MIME) || "",
+          10,
+        );
+      clearDragState();
+      if (
+        Number.isInteger(fromIndex) &&
+        fromIndex >= 0 &&
+        fromIndex !== index
+      ) {
+        actions.move(fromIndex, index - fromIndex);
+      }
+    });
+    item.addEventListener("dragend", () => {
+      clearDragState();
+    });
     item.append(image, main, tools, details);
     root.append(item);
   });

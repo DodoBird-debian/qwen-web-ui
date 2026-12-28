@@ -29,6 +29,29 @@
   font-size: 11px;
   color: #606a60;
 }
+.step-presets {
+  display: flex;
+  gap: 6px;
+}
+.step-preset {
+  flex: 1;
+  background: #252c21;
+  border: 1px solid #3f4a37;
+  border-radius: 4px;
+  color: #aeb8a5;
+  font-size: 9px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+.step-preset:hover {
+  border-color: #5b6a4f;
+  color: #d4e2c5;
+}
+.step-preset[aria-pressed="true"] {
+  background: #3d4d2c;
+  border-color: #839e5d;
+  color: #d3edb1;
+}
 .input-action {
   display: flex;
   position: relative;
@@ -93,6 +116,11 @@
 .switch-field input:checked:after {
   background: #d3edb1;
   left: 13px;
+}
+.switch-sub {
+  margin: -10px 0 18px 12px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
 }
 .advanced {
   border-top: 1px solid var(--line);

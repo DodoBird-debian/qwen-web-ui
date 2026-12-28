@@ -76,9 +76,16 @@ https.createServer({key:fs.readFileSync('/fixture/key.pem'),cert:fs.readFileSync
                 time.sleep(0.1)
         else:
             raise RuntimeError('nginx did not become ready: ' + docker('logs', ui))
-        status, body, headers = request(port, 'GET', '/')
-        assert status == 200 and b'Qwen Image Studio' in body
-        assert 'Content-Security-Policy' in headers
+        for html_path in ('/', '/index.html'):
+            status, body, headers = request(port, 'GET', html_path)
+            assert status == 200 and b'Qwen Image Studio' in body, html_path
+            assert 'Content-Security-Policy' in headers, html_path
+            assert headers.get('X-Content-Type-Options') == 'nosniff', html_path
+            assert headers.get('X-Frame-Options') == 'DENY', html_path
+            assert headers.get('Referrer-Policy') == 'no-referrer', html_path
+            assert headers.get('Permissions-Policy') == 'camera=(), microphone=(), geolocation=()', html_path
+            assert headers.get('Cross-Origin-Opener-Policy') == 'same-origin', html_path
+            assert headers.get('Cache-Control') == 'no-cache', (html_path, headers.get('Cache-Control'))
         # Dynamic inspector/export/ZIP chunks must be served as assets, not SPA HTML.
         for asset in sorted((ROOT / 'dist' / 'assets').iterdir()):
             code, content, asset_headers = request(port, 'GET', '/assets/' + asset.name)
