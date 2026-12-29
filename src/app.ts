@@ -9,12 +9,8 @@ import { regionInstructions } from "./editor/prepare-edit";
 import { compilePrompt } from "./references/prompt-compiler";
 import { bindMentions } from "./references/mentions";
 import { RunControls } from "./components/run-controls";
-import { SeriesRunner, type CellResult } from "./generation/runner";
-import { acceptedJob, attemptsFor, refreshSeriesResults } from './generation/series-recovery';
-import { savedOriginalMessage, savedOriginalWarnings } from './generation/saved-originals';
-import { planSeries, remainingRequests, type GenerationPlan, type PlannedRequest } from "./generation/plan";
-import { discardSeries, openSeries, recoveredJob, restoreSeriesJobMetadata, savedSeries, SeriesCheckpoint, unresolvedCells } from "./generation/series-checkpoint";
-import { hasKnownRequest } from './api/request-metadata';
+import { restoreSeriesJobMetadata } from "./generation/series-checkpoint";
+import { hasKnownRequest } from "./api/request-metadata";
 import {
   getJob,
   markJobStorageError,
@@ -22,18 +18,18 @@ import {
   trimHistory,
   setPersistence,
   persistenceEnabled,
+  loadProfile,
+  saveProfile,
 } from "./storage/db";
 import { describeStorageError } from "./storage/quota";
 import { bindHistory } from "./components/history";
-import { hasReceivedOutput } from './storage/job-summary';
+import { hasReceivedOutput } from "./storage/job-summary";
 import { ImageHistory } from "./components/image-history";
 import { bindConnection } from "./components/connection";
 import { EndpointConnections, MODEL_LABELS, type ModelVariant } from "./api/endpoints";
-import { runtimeProfile, selectProfile, profileDescription, type RuntimeProfile } from './estimates/runtime-profile';
+import { runtimeProfile, selectProfile, profileDescription, type RuntimeProfile } from "./estimates/runtime-profile";
 import { bindGPUConfig, syncGPUInputs } from "./components/gpu-config";
-import { loadProfile, saveProfile } from "./storage/db";
-import { bindProjects, type ReusedInpaint, type WorkspaceProject } from "./components/projects";
-import { bindDraftRecovery } from "./components/draft-recovery";
+import type { ReusedInpaint } from "./components/projects";
 import "./styles.css";
 import { layout } from "./components/layout";
 import { bindRibbon } from "./components/ribbon";
@@ -44,22 +40,20 @@ import { bindProjectsRibbonController } from "./controllers/projects-ribbon-cont
 import { bindTechnicalsController } from "./controllers/technicals-controller";
 import { bindReferencesController } from "./controllers/references-controller";
 import { bindEditorController } from "./controllers/editor-controller";
+import { bindSeriesController } from "./controllers/series-controller";
+import { bindWorkspacePersistenceController } from "./controllers/workspace-persistence-controller";
 import { SettingsPanel } from "./components/settings";
 import { renderGuides } from "./components/references";
 import { renderEstimates, bindEstimatorControls } from "./components/estimates";
 import { ResultsPanel } from "./components/results";
-import { $, button, node, toast, uid } from "./lib/dom";
+import { $, button, node, toast } from "./lib/dom";
 import {
-  DEFAULTS,
-  DELIVERY_POLICIES,
   MAX_REQUEST_BYTES,
   normalizeInput,
   prepare,
-  randomSeed,
-  nextSeed,
   type Input,
 } from "./api/contract";
-import { exactInteger, json, LosslessNumber } from "./api/json";
+import { json, LosslessNumber } from "./api/json";
 import { RunpodClient } from "./api/runpod";
 import { JobManager, type SavedJob, type ResultImage } from "./api/jobs";
 import { AUTO_FIT_THRESHOLD_BYTES } from "./references/auto-fit";
@@ -67,8 +61,6 @@ import {
   loadReference,
   releaseReference,
   validateReferences,
-  fromBase64,
-  canvasBlob,
   type Reference,
 } from "./references/images";
 import { insertAtCaret, validateTags } from "./references/tokens";
@@ -79,12 +71,6 @@ import { composite, type PreparedInpaint } from "./editor/inpaint";
 $("#app").innerHTML = layout();
 const ribbon = bindRibbon();
 bindMobileNavigation();
-interface EditorDraft {
-  project: WorkspaceProject;
-  run: ReturnType<RunControls["draft"]>;
-  negative: string;
-}
-let drafts: ReturnType<typeof bindDraftRecovery<EditorDraft>> | undefined;
 let submittedDraft: string | undefined;
 let mode: Mode = "generate",
   references: Reference[] = [],
@@ -131,12 +117,6 @@ const variants = $<HTMLTextAreaElement>("#prompt-variants");
 const settings = new SettingsPanel($(".top-chrome"), scheduleRefresh, runControls);
 const editor = new MaskEditor($("#canvas-viewport"), scheduleRefresh);
 const results = new ResultsPanel($("#results"));
-let runner: SeriesRunner | undefined;
-let seriesJournal: SeriesCheckpoint | undefined;
-let seriesTransport: RunpodClient | undefined;
-let seriesRecords: Awaited<ReturnType<typeof savedSeries>> = [];
-let runId = 0;
-let runRenderKey = "";
 let displayedJob = "";
 let viewedJob: SavedJob | undefined;
 const imageHistory = new ImageHistory($("#image-history"), viewHistoryJob);
@@ -144,7 +124,7 @@ const emptyState = new WorkspaceEmptyState({
   browse: source => $(source ? "#source-upload" : "#reference-upload").click(),
   choose: () => chooseSource(),
 });
-const renderRegions = bindRegions($("#region-panel"), editor);
+bindRegions($("#region-panel"), editor);
 const submissionGuard = createTabSubmissionGuard();
 const submissionNotice = node("div", "notice submission-notice");
 $("#job-status").after(submissionNotice);
@@ -167,24 +147,24 @@ const manager = new JobManager(
 const activity = new GenerationActivity($("#generation-activity"), {
   cancel: stopGeneration,
   resume: async () => { if (manager.current) await resume(manager.current); },
-  finish: () => runner?.stop(),
+  finish: () => series.stop(),
   pause: () => manager.pause(),
   openHistory: () => $("#history-open").click(),
 });
 
 async function stopGeneration() {
-  if (runner?.active) {
+  if (series.isActive()) {
     const retry = !!manager.current?.cancelError;
-    runner.cancel();
+    series.cancel();
     if (!retry) return;
   }
   if (manager.current) await cancelJob(manager.current);
 }
 
 function renderActivity() {
-  const active = !!runner?.active;
-  activity.update(submitting, active ? runner?.currentJob : manager.current,
-    manager.polling, !!submissionGuard.pending, active, runner?.state === "stopping");
+  const active = series.isActive();
+  activity.update(submitting, active ? series.currentJob() : manager.current,
+    manager.polling, !!submissionGuard.pending, active, series.isStopping());
   updateGenerateLabel();
 }
 
@@ -285,7 +265,7 @@ const {
   },
   dialog,
   canGenerateShortcut: () =>
-    !(working || submitting || submissionGuard.pending || seriesBlocked() || acceptedSeriesJob()),
+    !(working || submitting || submissionGuard.pending || series.seriesBlocked() || series.acceptedSeriesJob()),
 });
 
 const {
@@ -294,7 +274,6 @@ const {
   referenceBindings,
   promptUses,
   renderRefs,
-  addFiles,
 } = bindReferencesController({
   studio,
   expansion,
@@ -305,53 +284,35 @@ const {
   loadSource,
   bytesLabel,
 });
-function storageNote() {
-  $("#storage-mode-note").textContent = persistenceEnabled()
-    ? "Saved in this browser · API keys stay in memory"
-    : "Session only · reload ends local pending runs";
-  const pill = document.querySelector("#workspace-status-label");
-  if (pill) {
-    pill.textContent = persistenceEnabled()
-      ? "Browser storage on"
-      : "Independent workspace";
-  }
-  imageHistory.note();
-}
-$("#persist-browser").addEventListener("change", async () => {
-  const toggle = $<HTMLInputElement>("#persist-browser");
-  const enabled = toggle.checked;
-  toggle.disabled = true;
-  try {
-    await setPersistence(enabled);
-    if (enabled) {
-      if (profileManual) saveProfile(endpoint, profile);
-      if (endpoint) connections.persist();
-    }
-    try {
-      localStorage.setItem("qwen-storage-enabled", String(enabled));
-    } catch {
-      /* Optional preference; persistence transition still completes. */
-    }
-    storageNote();
-    if (enabled && !working) await restorePendingSubmission();
-    await drafts?.sync();
-    await refreshSavedSeries();
-    await imageHistory.restore();
-    await refreshProjectsDropdown();
-    renderMode();
-    toast(
-      enabled
-        ? "Browser persistence enabled. Existing saved projects/history are available."
-        : "Session mode enabled. Previously saved data has not been deleted.",
-    );
-  } catch (e) {
-    toggle.checked = persistenceEnabled();
-    storageNote();
-    toast(String(e), true);
-  } finally {
-    toggle.disabled = false;
-  }
+
+const series = bindSeriesController({
+  studio,
+  referenceBindings,
+  resultActions,
+  renderMode,
+  renderActivity,
+  scheduleRefresh,
+  refreshProjectsDropdown: () => refreshProjectsDropdown(),
+  refreshConnection: (ep) => refreshConnection(ep),
+  dialog,
+  submitJob,
+  cancelJob,
+  resume,
 });
+
+const persistence = bindWorkspacePersistenceController({
+  studio,
+  expansion,
+  rawInput,
+  renderMode,
+  renderRefs,
+  scheduleRefresh,
+  refreshSavedSeries: () => series.refreshSavedSeries(),
+  refreshProjectsDropdown: () => refreshProjectsDropdown(),
+  showJob,
+  dialog,
+});
+
 function resultActions() {
   return {
     reference: async (image: ResultImage) => {
@@ -373,80 +334,9 @@ function resultActions() {
     },
     inpaint: (image: ResultImage, variant: "raw" | "composite") =>
       loadSource(variant === "composite" ? image.composite || image.blob : image.blob, "Result", true),
-    reuse,
+    reuse: persistence.reuse,
     recover: working || manager.polling ? undefined : resume,
   };
-}
-function renderRun(identity: number) {
-  if (!runner || identity !== runId) return;
-  $("#run-status").hidden = false;
-  $("#run-progress").textContent =
-    `${runner.state} · ${runner.completed} / ${runner.plan.cells.length} images · ${runner.jobs.length} jobs accepted`;
-  const cellsNow = [...runner.cells.values()];
-  const known = acceptedSeriesJob();
-  $("#run-message").textContent =
-    (known?.protocolError || (known && !runner.active ? `Accepted RunPod job ${known.runpodId} · ${known.endpoint}. Check its status before continuing.` : runner.error)) ||
-    `${runner.plan.kind === "grid" ? "Comparison" : "Consecutive seeds"} · base seed ${runner.plan.baseSeed} · ${Math.floor((Date.now() - runner.started) / 1000)}s elapsed. ${runner.state === "stopped" ? "Unsent requests were not submitted." : runner.active ? "Browser must remain open." : ""}`;
-  const uncertain = unconfirmedSeriesCells();
-  const pendingSave = submissionGuard.pending && runner.jobs.some(job => job.storageError &&
-    job.endpoint === submissionGuard.pending?.endpoint && job.runpodId === submissionGuard.pending?.id);
-  const unavailable = working || runner.active || (!!submissionGuard.pending && !pendingSave) || !!known || seriesBlocked();
-  $("#series-reconcile").hidden = !known || runner.active || !!known.protocolError;
-  $("#series-verify").hidden = !uncertain.length || runner.active;
-  $("#series-continue").hidden = !cellsNow.some(cell => cell.status === "pending" || cell.status === "omitted");
-  $("#series-retry").hidden = !cellsNow.some(cell => cell.status === "failed" || cell.status === "cancelled");
-  for (const id of ["#series-continue", "#series-retry"])
-    $<HTMLButtonElement>(id).disabled = unavailable;
-  for (const id of ["#series-verify", "#series-reconcile"])
-    $<HTMLButtonElement>(id).disabled = working;
-  renderActivity();
-  const batchProgress = document.createDocumentFragment();
-  runner.plan.requests.forEach((request, index) => {
-    const states = request.cells.map(cell => runner!.cells.get(cell.id)!.status);
-    const state = states.every(status => status === "completed") ? "completed"
-      : states.includes("running") ? "running"
-      : states.includes("unknown") ? "unconfirmed"
-      : states.includes("omitted") ? "partial"
-      : states.includes("failed") ? "failed"
-      : states.includes("cancelled") ? "cancelled"
-      : states.includes("unavailable") ? "unavailable" : "pending";
-    const item = button(`${index + 1} · ${request.cells.length} · ${state}`, () => {
-      viewedJob = undefined;
-      runRenderKey = "";
-      workspaceView = "results";
-      renderRun(identity);
-      document.querySelector(`[data-cell-id="${request.cells[0].id}"]`)?.scrollIntoView({ block: "center" });
-    }, `request-progress ${state}`);
-    item.title = `Request ${index + 1}: ${request.cells.length} images · ${state}`;
-    if (state === "running") item.setAttribute("aria-current", "step");
-    batchProgress.append(item);
-  });
-  $("#run-batches").replaceChildren(batchProgress);
-  if (viewedJob) return;
-  const firstPresentation = !runRenderKey;
-  const cells = runner.plan.cells.map((c) => ({
-    id: c.id,
-    label: c.label,
-    seed: c.input.seed,
-    ...runner!.cells.get(c.id)!,
-  }));
-  const key = cells
-    .map((c) => `${c.id}:${c.status}:${c.result?.id || ""}:${c.error || ""}:${c.job?.error || ''}:${!!c.result?.composite}`)
-    .join("|") + `|recover:${!working && !manager.polling}`;
-  if (key !== runRenderKey || cells.some(cell => cell.status === 'recoverable' || cell.status === 'unavailable')) {
-    runRenderKey = key;
-    results.showCollection(
-      `run-${identity}`,
-      cells,
-      resultActions(),
-      runner.plan.kind === "grid" ? runner.plan.columns.length : undefined,
-    );
-  }
-  if (firstPresentation) workspaceView = "results";
-  renderMode();
-  $("#result-count").textContent =
-    `${runner.completed} / ${runner.plan.cells.length} results`;
-  if (firstPresentation) $("#results").scrollIntoView({ block: "start" });
 }
 window.addEventListener("beforeunload", (e) => {
   if (working) {
@@ -528,7 +418,7 @@ function renderMode() {
   $("#prompt-label").textContent = runControls.kind === "variants" ? "Shared prompt (optional)" : "Your prompt";
   document.querySelectorAll<HTMLElement>(".modes .mode").forEach(element =>
     element.setAttribute("aria-pressed", String(element.classList.contains("active"))));
-  const hasResults = hasReceivedOutput(viewedJob) || !!runner || hasReceivedOutput(manager.current);
+  const hasResults = hasReceivedOutput(viewedJob) || series.hasRunner() || hasReceivedOutput(manager.current);
   const showingResults = hasResults && workspaceView === "results";
   $(".workspace").classList.toggle("workspace-showing-results", showingResults);
   $(".workspace").classList.toggle(
@@ -550,7 +440,7 @@ function renderMode() {
   viewResultsBtn.classList.toggle("active", showingResults);
   viewResultsBtn.setAttribute("aria-pressed", String(showingResults));
   viewResultsBtn.disabled = !hasResults;
-  $("#history-current").hidden = !viewedJob || (!runner && !manager.current);
+  $("#history-current").hidden = !viewedJob || (!series.hasRunner() && !manager.current);
   updateGenerateLabel();
 }
 function updateGenerateLabel() {
@@ -593,8 +483,8 @@ $("#view-results").addEventListener("click", () => {
 $("#history-browse").addEventListener("click", () => $("#history-open").click());
 $("#history-current").addEventListener("click", () => {
   viewedJob = undefined;
-  runRenderKey = "";
-  if (runner) renderRun(runId);
+  series.resetRenderKey();
+  if (series.hasRunner()) series.renderCurrentRun();
   else if (manager.current && hasReceivedOutput(manager.current)) showJob(manager.current);
   renderMode();
 });
@@ -612,31 +502,19 @@ function rawInput(): Input {
   if (input.true_cfg_scale > 1) input.negative_prompt = negative.value;
   return input;
 }
-function setReusedInpaint(edit?: ReusedInpaint) {
-  reusedInpaint = edit && references.length >= 2
-    ? { edit, guides: [references[0].blob, references[1].blob] }
-    : undefined;
-}
-function matchingReusedInpaint({ width, height }: Pick<Input, "width" | "height">) {
-  if (mode !== "edit" || !reusedInpaint) return;
-  const { edit, guides } = reusedInpaint;
-  const transform = edit.snapshot.transform;
-  if (width === transform.width && height === transform.height &&
-      guides.every((blob, index) => references[index]?.blob === blob)) return edit;
-}
 function renderSubmissionGuard() {
   renderActivity();
   submissionNotice.replaceChildren();
   const pending = submissionGuard.pending;
-  const needsSeries = seriesBlocked();
-  submissionNotice.hidden = (!pending && !needsSeries && !acceptedSeriesJob()) || working;
+  const needsSeries = series.seriesBlocked();
+  submissionNotice.hidden = (!pending && !needsSeries && !series.acceptedSeriesJob()) || working;
   if (working) return;
-  if (needsSeries && (unconfirmedSeriesCells().length || !pending?.id)) {
+  if (needsSeries && (series.unconfirmedSeriesCells().length || !pending?.id)) {
     submissionNotice.append(node("span", "",
       "Resolve the unconfirmed request in Saved series or the current series before generating again."));
     return;
   }
-  if (!pending && acceptedSeriesJob()) {
+  if (!pending && series.acceptedSeriesJob()) {
     submissionNotice.append(node("span", "", "Check the accepted series job before generating again."));
     return;
   }
@@ -669,7 +547,7 @@ function scheduleRefresh() {
   version++;
   ready = undefined;
   $<HTMLButtonElement>("#generate").disabled = true;
-  drafts?.queue();
+  persistence.queueDraft();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refresh().catch((error) => toast(String(error), true));
@@ -702,7 +580,7 @@ async function refresh() {
   let failure = "";
   let instructionPrefix = "";
   const comparingPrompts = runControls.kind === "variants";
-  const savedEdit = matchingReusedInpaint(raw);
+  const savedEdit = persistence.matchingReusedInpaint(raw);
   reusedInpaintNotice.hidden = !reusedInpaint || mode !== "edit";
   if (!reusedInpaintNotice.hidden) {
     reusedInpaintNotice.textContent = savedEdit
@@ -874,7 +752,7 @@ async function refresh() {
     }
     $("#validation").textContent = "";
     $<HTMLButtonElement>("#generate").disabled =
-      working || !!submissionGuard.pending || seriesBlocked() || !!acceptedSeriesJob();
+      working || !!submissionGuard.pending || series.seriesBlocked() || !!series.acceptedSeriesJob();
   } catch (error) {
     ready = undefined;
     $("#validation").textContent =
@@ -954,318 +832,8 @@ bindGPUConfig({
 });
 bindEstimatorControls(scheduleRefresh);
 
-function submissionPlan(input: Input, compileVariant: (value: string) => string) {
-  const negativePrompt = runControls.kind === "grid"
-    ? compilePrompt(negative.value, referenceBindings())
-    : "";
-  return runControls.plan(input, negativePrompt, compileVariant) ??
-    (settings.separateJobs() && input.num_images > 1
-      ? planSeries(input, input.num_images, 1)
-      : undefined);
-}
-
-function unconfirmedSeriesCells(): [string, CellResult][] {
-  if (!runner || runner.active) return [];
-  return [...runner.cells].filter(([id, cell]) =>
-    cell.status === "unknown" && !seriesJournal?.checkedUnknown.has(id));
-}
-function acceptedSeriesJob() {
-  return runner && [...runner.cells.values()].find(cell =>
-    (cell.status === "running" || cell.status === "unavailable" || cell.status === 'recoverable') && cell.job)?.job;
-}
-function seriesBlocked() {
-  return !!unconfirmedSeriesCells().length ||
-    seriesRecords.some(record => record.value.id !== seriesJournal?.id && unresolvedCells(record.value).length > 0);
-}
-async function refreshSavedSeries() {
-  seriesRecords = (await savedSeries()).sort((a, b) => b.value.started - a.value.started);
-  const root = $("#saved-series");
-  root.hidden = seriesRecords.length === 0;
-  const list = $("#saved-series-list");
-  list.replaceChildren();
-  if (seriesRecords.some(record => unresolvedCells(record.value).length))
-    (root as HTMLDetailsElement).open = true;
-  for (const record of seriesRecords) {
-    const { id, title, count, started, state, cells } = record.value;
-    const unresolved = unresolvedCells(record.value).length > 0;
-    const accepted = Object.values(cells).some(cell => cell.status === "running" && cell.job);
-    const row = node("article", "history-item");
-    row.append(node("strong", "", title),
-      node("span", "subtle", `${count} images · ${new Date(started).toLocaleString()} · ${unresolved ? "submission unconfirmed" : state}`),
-      button("Reopen series", () => reopenSeries(id), "text-button"));
-    if (!unresolved && !accepted && state !== "running" && state !== "stopping")
-      row.append(button("Remove saved series", async () => {
-        if (!window.confirm("Remove this series record? Individual jobs and images will stay in history.")) return;
-        await discardSeries(id);
-        if (seriesJournal?.id === id && !working) {
-          seriesJournal = undefined;
-          runner = undefined;
-          $("#run-status").hidden = true;
-          renderMode();
-        }
-        await refreshSavedSeries();
-      }, "text-button"));
-    list.append(row);
-  }
-  void refreshProjectsDropdown();
-}
-$("#saved-series > summary").addEventListener("click", () => {
-  void refreshSavedSeries().catch(() => toast("Saved series could not be loaded.", true));
-});
-function createSeriesRunner(plan: GenerationPlan, journal: SeriesCheckpoint): SeriesRunner {
-  const identity = ++runId;
-  runRenderKey = "";
-  seriesJournal = journal;
-  let storageErrorShown = false;
-  const originals = new WeakMap<PlannedRequest, CellResult[]>();
-  function checkUnsent(request: PlannedRequest) {
-    if (created.state !== 'running')
-      throw new Error('Series stopped before submission. Unsent images were not submitted.');
-    if (request.cells.some(cell => {
-      const current = created.cells.get(cell.id)!;
-      return current.status !== 'running' || !!current.job || !!current.result;
-    }) || [...created.cells.values()].some(cell => ['unavailable', 'recoverable', 'unknown'].includes(cell.status) ||
-        (cell.status === 'running' && !!cell.job)))
-      throw new Error('Saved results changed before submission. Recovered images were kept; unsent images were not submitted.');
-  }
-  const created: SeriesRunner = new SeriesRunner(
-    plan,
-    request => submitJob(seriesTransport ?? connections.client(journal.endpoint), journal.endpoint,
-      request.prepared, journal.inpaint, journal.model, journal.id, async () => {
-        // Acquiring the submission guard can await IndexedDB. Recheck after
-        // that final asynchronous gate and before starting the provider POST.
-        await refreshSeriesResults(created, journal, { request, original: originals.get(request)! });
-        checkUnsent(request);
-      }),
-    () => {
-      renderRun(identity);
-      void journal.save(created).catch(error => {
-        if (storageErrorShown) return;
-        storageErrorShown = true;
-        toast(`Series checkpoint: ${error.message}`, true);
-      });
-    },
-    job => cancelJob(job, seriesTransport),
-    async (request, original) => {
-      originals.set(request, original);
-      await journal.save(created);
-      await refreshSeriesResults(created, journal, { request, original });
-      checkUnsent(request);
-    },
-  );
-  return created;
-}
-async function reopenSeries(id: string) {
-  if (working) {
-    toast("Finish current polling before opening a saved series.");
-    return;
-  }
-  working = true;
-  if (runner) renderRun(runId);
-  scheduleRefresh();
-  try {
-    const record = (await savedSeries()).find(entry => entry.value.id === id);
-    if (!record) throw new Error("This saved series is no longer available.");
-    const restored = await openSeries(record);
-    const opened = runner = createSeriesRunner(restored.plan, restored.journal);
-    opened.started = restored.progress.started;
-    opened.error = restored.progress.error;
-    opened.jobs.push(...restored.jobs);
-    restored.cells.forEach((cell, key) => opened.cells.set(key, cell));
-    opened.state = opened.completed === opened.plan.cells.length ? "completed" :
-      restored.progress.state === "failed" ? "failed" : "stopped";
-    const pending = submissionGuard.pending;
-    if (pending?.seriesId === id && pending.endpoint === restored.journal.endpoint && pending.id) {
-      const uncertain = unconfirmedSeriesCells();
-      if (uncertain.length) {
-        const job = await getJob(`${pending.endpoint}:${pending.id}`) ??
-          recoveredJob(restored.journal, restored.plan, uncertain, pending.id, pending.created);
-        linkUnconfirmed(uncertain, job);
-        await restored.journal.save(opened);
-      }
-    }
-    if (unconfirmedSeriesCells().length) opened.state = "submission-uncertain";
-    viewedJob = undefined;
-    workspaceView = "results";
-    const reconciliation = new Map([...opened.cells.values()]
-      .filter(cell => cell.status === "running" && cell.job && finishedJob(cell.job))
-      .map(cell => [cell.job!.id, cell.job!]));
-    for (const job of reconciliation.values()) {
-      submissionGuard.completed(job.endpoint, job.runpodId);
-      opened.reconcile(job);
-    }
-    await restored.journal.save(opened);
-  } finally {
-    working = false;
-    if (runner) renderRun(runId);
-    scheduleRefresh();
-  }
-}
-function linkUnconfirmed(cells: [string, CellResult][], job: SavedJob) {
-  const current = runner!;
-  if (!current.jobs.some(item => item.id === job.id)) current.jobs.push(job);
-  for (const [id, previous] of cells) {
-    const next: CellResult = { ...previous, status: 'running', job, accepted: acceptedJob(job), attempts: attemptsFor(previous) };
-    current.cells.set(id, { ...next, attempts: attemptsFor(next) });
-  }
-}
-async function continueSeries(retry: boolean) {
-  if (!runner || !seriesJournal || working || seriesBlocked() ||
-    [...runner.cells.values()].some(cell => cell.status === "running")) return;
-  const current = runner;
-  const journal = seriesJournal;
-  for (const job of current.jobs.filter(item => item.decodeFailures)) {
-    await resume(job);
-    const checked = await getJob(job.id).catch(() => undefined);
-    if (!checked || checked.decodeFailures) {
-      toast("A received image could not be decoded. Check the original job before generating it again.", true);
-      return;
-    }
-  }
-  for (const job of current.jobs.filter(item => item.storageError)) {
-    try {
-      job.storageError = false;
-      await put("jobs", job);
-      await submissionGuard.finishSubmission(job.endpoint, job.runpodId);
-    } catch {
-      job.storageError = true;
-      toast("The image still could not be saved. Download it before continuing.", true);
-      return;
-    }
-  }
-  await refreshSeriesResults(current, journal);
-  await journal.save(current);
-  renderRun(runId);
-  if ([...current.cells.values()].some(cell => ['running', 'unavailable', 'recoverable', 'unknown'].includes(cell.status))) return;
-  if (submissionGuard.pending) return;
-  const requests = remainingRequests(current.plan, cell => {
-    const state = current.cells.get(cell.id)!.status;
-    if (current.cells.get(cell.id)!.result) return false;
-    return retry ? state === "failed" || state === "cancelled" : state === "pending" || state === "omitted";
-  });
-  if (!requests.length) return;
-  const count = requests.reduce((total, request) => total + request.cells.length, 0);
-  const savedOmissions = await savedOriginalWarnings(current, requests, journal);
-  if (savedOmissions.length && !window.confirm(savedOriginalMessage(savedOmissions, journal.endpoint))) return;
-  const action = retry ? "Retrying failed or cancelled images" : "Continuing missing images";
-  try {
-    seriesTransport = connections.client(journal.endpoint);
-  } catch {
-    refreshConnection(journal.endpoint);
-    $<HTMLDialogElement>("#connection-dialog").showModal();
-    toast("Connect to the saved series endpoint, then continue.");
-    return;
-  }
-  if (!window.confirm(`${action} will create ${requests.length} new RunPod job(s) for ${count} image(s) on ${journal.endpoint}. Continue?`)) {
-    seriesTransport = undefined;
-    return;
-  }
-  working = true;
-  viewedJob = undefined;
-  scheduleRefresh();
-  try {
-    await current.start(requests);
-    await journal.save(current);
-  } finally {
-    seriesTransport = undefined;
-    working = false;
-    await refreshSavedSeries().catch(() => toast("Saved series could not be listed.", true));
-    renderRun(runId);
-    scheduleRefresh();
-  }
-}
-for (const [id, retry] of [["#series-continue", false], ["#series-retry", true]] as const) {
-  $(id).addEventListener("click", () => {
-    void continueSeries(retry).catch(error => toast(String(error), true));
-  });
-}
-$("#series-reconcile").addEventListener("click", () => {
-  const job = acceptedSeriesJob();
-  if (!working && job) void resume(job);
-});
-$("#series-verify").addEventListener("click", () => {
-  if (!working) verifyUnknownSeries();
-});
-function verifyUnknownSeries() {
-  const current = runner;
-  const journal = seriesJournal;
-  const uncertain = unconfirmedSeriesCells();
-  if (!current || !journal || !uncertain.length) return;
-  const body = dialog("Resolve the unconfirmed request");
-  const field = node("label", "field", "RunPod job ID, if you found the submitted request");
-  const input = node("input");
-  field.append(input);
-  body.append(node("p", "notice",
-    `Check endpoint ${journal.endpoint} in RunPod. Enter the accepted job ID to reconcile it, or leave these slots marked unconfirmed and skip them.`),
-    field,
-    button("Check this job ID", async () => settle(input.value.trim())),
-    button("I checked RunPod; skip unconfirmed slots", async () => settle(), "text-button"));
-  async function settle(id?: string) {
-    if (!current || !journal || current !== runner || working) return;
-    if (id !== undefined && !/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("Enter a valid RunPod job ID.");
-    const pending = submissionGuard.pending;
-    if (pending && (pending.seriesId !== journal.id || (pending.id && pending.id !== id)))
-      throw new Error("Resolve the active RunPod job before changing this series.");
-    working = true;
-    let job: SavedJob | undefined;
-    const { state, error: previousError } = current;
-    try {
-      if (id) {
-        if (current.jobs.some(item => item.runpodId === id))
-          throw new Error("That job ID already belongs to a different request in this series.");
-        const candidate = await connections.client(journal.endpoint).status(id);
-        if (candidate.id !== id || !["IN_QUEUE", "IN_PROGRESS", "COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"].includes(candidate.status))
-          throw new Error("RunPod did not confirm this job ID. Check the endpoint and try again.");
-        if (candidate.status !== "COMPLETED") {
-          throw new Error("This job has no completed result to match to the series. Check it again when results are available.");
-        }
-        const expectedSeeds = new Set(current.plan.cells
-          .filter(cell => uncertain.some(([key]) => key === cell.id))
-          .map(cell => cell.input.seed));
-        const returned = candidate.output?.images;
-        const returnedSeeds = Array.isArray(returned) ? returned.map(image => {
-          try {
-            return exactInteger(image?.seed_str ?? image?.seed, "returned seed");
-          } catch {
-            return undefined;
-          }
-        }) : [];
-        if (!Array.isArray(returned) || !returned.length || returned.length > expectedSeeds.size ||
-          returnedSeeds.some(seed => !seed || !expectedSeeds.has(seed)) ||
-          new Set(returnedSeeds).size !== returned.length) {
-          throw new Error("This job's returned seeds do not match the unconfirmed series request.");
-        }
-        job = recoveredJob(journal, current.plan, uncertain, id, Date.now());
-        linkUnconfirmed(uncertain, job);
-      } else {
-        uncertain.forEach(([key]) => journal.checkedUnknown.add(key));
-        current.state = "stopped";
-        current.error = "Unconfirmed slots will stay skipped. Checked jobs and pending slots can be reviewed below.";
-      }
-      await journal.save(current);
-      if (pending && !pending.id) submissionGuard.acknowledgeUnknown();
-      $<HTMLDialogElement>("#content-dialog").close();
-    } catch (error) {
-      current.state = state;
-      current.error = previousError;
-      uncertain.forEach(([key, cell]) => {
-        journal.checkedUnknown.delete(key);
-        current.cells.set(key, cell);
-      });
-      if (job) current.jobs.splice(current.jobs.indexOf(job), 1);
-      throw error;
-    } finally {
-      working = false;
-      renderRun(runId);
-      scheduleRefresh();
-    }
-    await refreshSavedSeries().catch(() => toast("Saved series could not be listed.", true));
-    if (job) await resume(job);
-  }
-}
-
 $("#generate").addEventListener("click", async () => {
-  if (!ready || working || submissionGuard.pending || seriesBlocked() || acceptedSeriesJob()) return;
+  if (!ready || working || submissionGuard.pending || series.seriesBlocked() || series.acceptedSeriesJob()) return;
   if (!hasConnection()) {
     refreshConnection();
     $<HTMLDialogElement>("#connection-dialog").showModal();
@@ -1277,20 +845,14 @@ $("#generate").addEventListener("click", async () => {
     model = connections.model;
   viewedJob = undefined;
   working = true;
-  submittedDraft = draftSignature();
+  submittedDraft = persistence.draftSignature();
   $<HTMLButtonElement>("#generate").disabled = true;
   try {
-    const plan = submissionPlan(frozen.input, frozen.compileVariant);
+    const plan = series.submissionPlan(frozen.input, frozen.compileVariant);
     if (plan) {
-      const journal = new SeriesCheckpoint(uid(), frozenEndpoint, model, frozen.inpaint);
-      seriesTransport = transport;
-      const started = runner = createSeriesRunner(plan, journal);
-      await started.start();
-      await journal.save(started);
+      await series.startNewSeries(plan, transport, frozenEndpoint, model, frozen.inpaint);
     } else {
-      runner = undefined;
-      seriesJournal = undefined;
-      $("#run-status").hidden = true;
+      series.clearActiveSeries();
       $("#job-status").textContent = "Submitting to RunPod…";
       await submitJob(transport, frozenEndpoint, frozen, frozen.inpaint, model);
     }
@@ -1304,12 +866,11 @@ $("#generate").addEventListener("click", async () => {
       );
   } finally {
     submittedDraft = undefined;
-    seriesTransport = undefined;
     working = false;
-    void refreshSavedSeries().then(scheduleRefresh).catch(() => toast("Saved series could not be listed.", true));
+    void series.refreshSavedSeries().then(scheduleRefresh).catch(() => toast("Saved series could not be listed.", true));
     scheduleRefresh();
     if (manager.current) showJob(manager.current);
-    if (runner) renderRun(runId);
+    series.renderCurrentRun();
   }
 });
 function showJob(record: SavedJob) {
@@ -1317,11 +878,10 @@ function showJob(record: SavedJob) {
   if (submitting && submittedDraft) {
     const signature = submittedDraft;
     submittedDraft = undefined;
-    void drafts?.submitted(signature).catch(() => toast("The submitted draft could not be cleared from browser storage.", true));
+    void persistence.markDraftSubmitted(signature).catch(() => toast("The submitted draft could not be cleared from browser storage.", true));
   }
   submitting = false;
-  if (runner?.active) runner.known(record);
-  else runner?.reconcile(record);
+  series.onJobUpdate(record);
   const messages: Record<string, string> = {
     IN_QUEUE: "Queued — waiting for a worker",
     IN_PROGRESS: "Generating on RunPod",
@@ -1331,7 +891,7 @@ function showJob(record: SavedJob) {
   $("#job-status").textContent =
     `${record.pendingResults?.length && !record.protocolError ? 'Received images need decoding' : messages[record.status] || record.status} · ${record.runpodId}${record.error ? ` · ${record.error}` : ""}${record.warning ? ` · ${record.warning}` : ""}`;
   renderActivity();
-  if (hasReceivedOutput(record) && !viewedJob && !runner) {
+  if (hasReceivedOutput(record) && !viewedJob && !series.hasRunner()) {
     const firstPresentation = displayedJob !== record.id;
     displayedJob = record.id;
     results.show(record, resultActions());
@@ -1349,7 +909,7 @@ async function resume(record: SavedJob, refresh = false) {
     pending?.id &&
     (pending.id !== record.runpodId || pending.endpoint !== record.endpoint)
     || (pending?.seriesId && !pending.id &&
-      (pending.seriesId !== seriesJournal?.id || !runner?.jobs.some(job => job.id === record.id)))
+      !series.matchesPending(pending.seriesId, record.id))
   ) {
     toast(
       "Resolve the current RunPod job before resuming a different one.",
@@ -1403,8 +963,7 @@ async function resume(record: SavedJob, refresh = false) {
         manager.current = saved;
         showJob(saved);
       }
-      if (runner?.jobs.some(job => job.id === saved.id)) runner.reconcile(saved);
-      else viewHistoryJob(saved);
+      if (!series.reconcileIfOwned(saved)) viewHistoryJob(saved);
       return;
     }
     // An in-memory job can have newer status or cancellation state.
@@ -1425,187 +984,26 @@ async function resume(record: SavedJob, refresh = false) {
         throw new Error("RunPod did not confirm this job ID. Check the endpoint and try again.");
     }
     viewedJob = undefined;
-    if (runner && !runner.jobs.some(job => job.id === record.id)) {
-      runner = undefined;
-      seriesJournal = undefined;
-      $("#run-status").hidden = true;
-    }
+    series.clearIfUnowned(record.id);
     await manager.follow(transport, record, refresh ? 'remote' : record.pendingResults?.length ? 'local' : 'resume');
   } catch (error) {
     if (!(error instanceof DOMException && error.name === "AbortError"))
       toast(String(error), true);
   } finally {
     working = false;
-    if (runner) renderRun(runId);
+    if (series.hasRunner()) series.renderCurrentRun();
     else if (manager.current) showJob(manager.current);
-    await refreshSavedSeries().catch(() => toast("Saved series could not be listed.", true));
+    await series.refreshSavedSeries().catch(() => toast("Saved series could not be listed.", true));
     scheduleRefresh();
   }
 }
 
-async function replaceInput(input: Input, savedEdit?: ReusedInpaint) {
-  const loaded: Reference[] = [];
-  try {
-    for (const [index, image] of input.images.entries())
-      loaded.push(await fromBase64(image, `Reference ${index + 1}`));
-    validateReferences(loaded);
-  } catch (error) {
-    loaded.forEach(releaseReference);
-    throw error;
-  }
-  references.forEach(releaseReference);
-  references = loaded;
-  editor.unload();
-  $<HTMLInputElement>("#outpaint-enabled").checked = false;
-  mode = loaded.length ? "edit" : "generate";
-  setReusedInpaint(savedEdit);
-  runControls.normal();
-  settings.write(input);
-  prompt.value = input.prompt;
-  negative.value = input.negative_prompt || "";
-  renderMode();
-  renderRefs();
-  scheduleRefresh();
-}
-async function reuse(record: SavedJob, seed?: string) {
-  await replaceInput(
-    { ...record.input, ...(seed ? { seed, num_images: 1 } : {}) },
-    record.inpaint ? { snapshot: record.inpaint, endpoint: record.endpoint } : undefined,
-  );
-  toast("Request settings and references restored.");
-}
 bindRequestIOController({
   refresh,
   getReady: () => ready,
-  submissionPlan,
-  replaceInput,
+  submissionPlan: series.submissionPlan,
+  replaceInput: persistence.replaceInput,
   dialog,
-});
-
-function editorOptions() {
-  return {
-    expansion: expansion(),
-    crop: $<HTMLInputElement>("#crop-mask").checked,
-    padding: $<HTMLInputElement>("#crop-padding").value,
-    feather: $<HTMLInputElement>("#mask-feather").value,
-    instruction: $<HTMLTextAreaElement>("#inpaint-instruction").value,
-  };
-}
-function draftSignature() {
-  return JSON.stringify([
-    mode, rawInput(), negative.value, runControls.draft(), editorOptions(), editor.revision,
-    references.map(({ id, url, name, alias, role }) => [id, url, name, alias, role]),
-  ]);
-}
-async function captureProject(): Promise<WorkspaceProject> {
-  const input = rawInput();
-  const snapshot = {
-    schemaVersion: 2 as const,
-    mode,
-    input,
-    reusedInpaint: matchingReusedInpaint(input),
-    references: references.map(({ id, name, blob, alias, role }) => ({
-      id, name, blob, alias, role,
-    })),
-    ...editorOptions(),
-  };
-  if (!editor.loaded) return snapshot;
-  const [source, mask, regions] = await Promise.all([
-    canvasBlob(editor.source),
-    canvasBlob(editor.combinedMask()),
-    editor.saveRegions(),
-  ]);
-  return { ...snapshot, source, mask, regions };
-}
-async function restoreProject(project: WorkspaceProject) {
-  project = structuredClone(project);
-  if (!['generate', 'edit', 'inpaint'].includes(project.mode) || !Array.isArray(project.references) ||
-      !project.input || typeof project.input.prompt !== 'string' || typeof project.input.seed !== 'string' ||
-      ['width', 'height', 'num_images', 'num_inference_steps', 'quality', 'true_cfg_scale', 'output_resolution']
-        .some(key => typeof (project.input as any)[key] !== 'number') ||
-      typeof project.input.transparent !== 'boolean' || typeof project.input.use_kv_cache !== 'boolean' ||
-      !['png', 'jpeg', 'webp'].includes(project.input.output_format) ||
-      (project.input.negative_prompt !== undefined && typeof project.input.negative_prompt !== 'string') ||
-      (project.input.delivery_policy !== undefined && !DELIVERY_POLICIES.includes(project.input.delivery_policy)) ||
-      (project.input.transparent_prompt_wrap !== undefined && typeof project.input.transparent_prompt_wrap !== 'boolean') ||
-      typeof project.crop !== 'boolean' || typeof project.padding !== 'string' || typeof project.feather !== 'string' ||
-      (project.instruction !== undefined && typeof project.instruction !== 'string') ||
-      (project.expansion && ['left', 'right', 'top', 'bottom', 'seam']
-        .some(key => typeof (project.expansion as any)[key] !== 'number')))
-    throw new Error('Invalid saved project settings.');
-  const version = editor.beginSourceLoad(), signature = draftSignature();
-  const loaded: Reference[] = [];
-  let content: Awaited<ReturnType<MaskEditor['prepareContent']>> | undefined;
-  try {
-    for (const ref of project.references) {
-      if (typeof ref.id !== 'string' || loaded.some(item => item.id === ref.id) || typeof ref.name !== 'string' ||
-          (ref.alias !== undefined && typeof ref.alias !== 'string') || (ref.role !== undefined && typeof ref.role !== 'string'))
-        throw new Error('Invalid saved reference metadata.');
-      loaded.push({
-        ...(await loadReference(ref.blob, ref.name, ref.id)),
-        alias: ref.alias,
-        role: ref.role,
-      });
-    }
-    validateReferences(loaded);
-    content = await editor.prepareContent(project.source, project.mask, project.regions);
-    if (!editor.sourceLoadIsCurrent(version) || draftSignature() !== signature)
-      throw new Error('Project restore was superseded by a newer workspace change.');
-    if (!editor.commitContent(content, version))
-      throw new Error('Project restore was superseded by a newer source.');
-  } catch (error) {
-    loaded.forEach(releaseReference);
-    if (content) editor.discardContent(content);
-    throw error;
-  }
-  references.forEach(releaseReference);
-  references = loaded;
-  mode = project.mode;
-  workspaceView = "editor";
-  setReusedInpaint(project.reusedInpaint);
-  runControls.normal();
-  settings.write(project.input);
-  prompt.value = project.input.prompt;
-  negative.value = project.input.negative_prompt || "";
-  $<HTMLSelectElement>("#canvas-zoom").value = "1";
-  $<HTMLInputElement>("#outpaint-enabled").checked = !!project.expansion;
-  if (project.expansion)
-    for (const side of ["left", "right", "top", "bottom", "seam"] as const)
-      $<HTMLInputElement>("#extend-" + side).value = String(
-        project.expansion[side],
-      );
-  $<HTMLInputElement>("#crop-mask").checked = project.crop;
-  $<HTMLInputElement>("#crop-padding").value = project.padding;
-  $<HTMLInputElement>("#mask-feather").value = project.feather;
-  const instruction = $<HTMLTextAreaElement>("#inpaint-instruction");
-  instruction.value = project.instruction ?? instruction.defaultValue;
-  renderMode();
-  renderRefs();
-  scheduleRefresh();
-}
-const forgetProject = bindProjects({
-  dialog,
-  capture: captureProject,
-  restore: restoreProject,
-  onChange: () => {
-    void refreshProjectsDropdown();
-  },
-});
-drafts = bindDraftRecovery<EditorDraft>($("#draft-recovery"), {
-  signature: draftSignature,
-  capture: async () => {
-    const run = runControls.draft();
-    const inactiveNegative = negative.value;
-    return { project: await captureProject(), run, negative: inactiveNegative };
-  },
-  restore: async draft => {
-    await restoreProject(draft.project);
-    forgetProject();
-    runControls.restoreDraft(draft.run);
-    negative.value = draft.negative;
-    scheduleRefresh();
-  },
-  openHistory: () => $("#history-open").click(),
 });
 
 bindHistory({
@@ -1613,43 +1011,13 @@ bindHistory({
   endpoint: () => endpoint,
   pending: () => submissionGuard.pending,
   resume,
-  reuse,
+  reuse: persistence.reuse,
   view: viewHistoryJob,
   removed: (id) => {
     imageHistory.forget(id);
     void refreshProjectsDropdown();
   },
 });
-
-async function restorePendingSubmission() {
-  await submissionGuard.restoreDurable();
-  const pending = submissionGuard.pending;
-  if (!pending?.id) return;
-  const id = `${pending.endpoint}:${pending.id}`;
-  if (manager.current?.id === id) return;
-  let saved: SavedJob | undefined;
-  try {
-    saved = await getJob(id);
-    saved = await restoreSeriesJobMetadata(pending.endpoint, pending.id, saved, pending.seriesId);
-  } catch {
-    toast("The saved job could not be loaded.", true);
-  }
-  if (working || submissionGuard.pending?.id !== pending.id || submissionGuard.pending?.endpoint !== pending.endpoint ||
-      submissionGuard.pending?.seriesId !== pending.seriesId) return;
-  manager.current = saved ?? {
-    id,
-    runpodId: pending.id,
-    endpoint: pending.endpoint,
-    created: pending.created,
-    status: "IN_QUEUE",
-    input: { ...DEFAULTS },
-    metadataKnown: false,
-  };
-  if (saved && finishedJob(saved) && !saved.storageError &&
-      (saved.status !== "COMPLETED" || !!saved.results?.length))
-    await submissionGuard.finishSubmission(pending.endpoint, pending.id);
-  showJob(manager.current);
-}
 
 const { syncTechnicalsBar } = bindTechnicalsController({
   connections,
@@ -1679,9 +1047,9 @@ const { populatePresetsDropdown, refreshProjectsDropdown } =
     settings,
     ribbon,
     imageHistory,
-    getSeriesRecords: () => seriesRecords,
-    restoreProject,
-    reopenSeries,
+    getSeriesRecords: series.getSeriesRecords,
+    restoreProject: persistence.restoreProject,
+    reopenSeries: series.reopenSeries,
     scheduleRefresh,
     dialog,
   });
@@ -1708,7 +1076,7 @@ async function initialize() {
     if (localStorage.getItem("qwen-storage-enabled") === "true") {
       await setPersistence(true);
       $<HTMLInputElement>("#persist-browser").checked = true;
-      storageNote();
+      persistence.storageNote();
     }
     if (persistenceEnabled()) connections.restore();
   } catch {
@@ -1728,12 +1096,12 @@ async function initialize() {
   syncTechnicalsBar();
   populatePresetsDropdown();
   manager.setHistoryLimit(historyLimit);
-  try { await restorePendingSubmission(); } catch { toast("The saved RunPod receipt could not be loaded.", true); }
+  try { await persistence.restorePendingSubmission(); } catch { toast("The saved RunPod receipt could not be loaded.", true); }
   try { await imageHistory.restore(); } catch { toast("Saved image history could not be loaded.", true); }
   try {
-    await drafts?.sync(!prompt.value.trim() && !negative.value && !references.length && !editor.loaded);
+    await persistence.syncDrafts(!prompt.value.trim() && !negative.value && !references.length && !editor.loaded);
   } catch { toast("The saved draft could not be loaded.", true); }
-  try { await refreshSavedSeries(); } catch { toast("Saved series could not be loaded.", true); }
+  try { await series.refreshSavedSeries(); } catch { toast("Saved series could not be loaded.", true); }
   await refreshProjectsDropdown();
   refreshConnection();
   renderRefs();
@@ -1746,7 +1114,7 @@ if (typeof BroadcastChannel !== "undefined") {
   receipts.onmessage = () => {
     void initialized.then(async () => {
       if (working || !persistenceEnabled()) return;
-      await restorePendingSubmission();
+      await persistence.restorePendingSubmission();
       scheduleRefresh();
     }).catch(() => toast("The saved RunPod receipt could not be loaded.", true));
   };
