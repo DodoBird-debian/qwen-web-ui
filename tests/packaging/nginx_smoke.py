@@ -78,7 +78,7 @@ https.createServer({key:fs.readFileSync('/fixture/key.pem'),cert:fs.readFileSync
             raise RuntimeError('nginx did not become ready: ' + docker('logs', ui))
         for html_path in ('/', '/index.html'):
             status, body, headers = request(port, 'GET', html_path)
-            assert status == 200 and b'Qwen Image Studio' in body, html_path
+            assert status == 200 and b'Image Studio' in body, html_path
             assert 'Content-Security-Policy' in headers, html_path
             assert headers.get('X-Content-Type-Options') == 'nosniff', html_path
             assert headers.get('X-Frame-Options') == 'DENY', html_path

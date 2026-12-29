@@ -122,8 +122,9 @@ try {
   await series.locator('#format').selectOption('webp');
   await series.locator('#transparent').check();
   await series.locator('#seed').fill('9223372036854775806');
-  await series.locator('#run-options > summary').click();
+  await series.locator('.office-tab[data-tab="grid"]').click();
   await series.locator('#run-kind').selectOption('series');
+  await series.locator('.office-tab[data-tab="generation"]').click();
   await series.locator('#series-total').fill('5');
   await generate(series);
   await expect(series.locator('#run-progress')).toContainText('completed · 5 / 5');
@@ -142,7 +143,8 @@ try {
   const refs=await open();
   const image=await png(refs);
   await refs.locator('#reference-upload').setInputFiles({name:'ref.png',mimeType:'image/png',buffer:image});
-  await refs.locator('[data-mode=edit]').click();
+  await refs.locator('#edit-mode-trigger').click();
+  await refs.locator('#edit-mode-dropdown [data-mode=edit]').click();
   await settings(refs,'Make the colour warmer in <image1>');
   await refs.locator('#seed').fill('55');
   await refs.locator('#format').selectOption('jpeg');
@@ -157,10 +159,13 @@ try {
   await refs.close();
 
   const editor=await open();
-  await editor.locator('[data-mode=inpaint]').click();
+  await editor.locator('#edit-mode-trigger').click();
+  await editor.locator('#edit-mode-dropdown [data-mode=inpaint]').click();
   await editor.locator('#source-upload').setInputFiles({name:'source.png',mimeType:'image/png',buffer:image});
+  await editor.locator('.office-tab[data-tab="generation"]').click();
   await settings(editor,'Add a warm colour inside the mask');
   await editor.locator('#seed').fill('61');
+  await editor.locator('.office-tab[data-tab="edit"]').click();
   await editor.locator('#crop-mask').uncheck();
   const mask=editor.locator('.mask-layer');
   await expect(mask).toBeVisible();await mask.scrollIntoViewIfNeeded();
@@ -204,8 +209,9 @@ try {
   const partial = await open();
   await settings(partial, 'Partial delivery fixture');
   await partial.locator('#seed').fill('80');
-  await partial.locator('#run-options > summary').click();
+  await partial.locator('.office-tab[data-tab="grid"]').click();
   await partial.locator('#run-kind').selectOption('series');
+  await partial.locator('.office-tab[data-tab="generation"]').click();
   await partial.locator('#series-total').fill('3');
   await generate(partial);
   await verifyResult(partial, ['80', '81', '82']);

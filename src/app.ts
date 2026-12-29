@@ -212,6 +212,8 @@ function renderActivity() {
 async function submitJob(...args: Parameters<JobManager["submit"]>) {
   submitting = true;
   renderActivity();
+  const stage = document.querySelector<HTMLElement>(".stage-frame");
+  if (stage) stage.scrollTop = 0;
   try {
     return await manager.submit(...args);
   } finally {
@@ -729,7 +731,10 @@ function renderRefs() {
       for (const area of areas) {
         const [range] = referenceUses(area.value, bindings, index + offset);
         if (range) {
-          if (area === variants) $<HTMLDetailsElement>("#run-options").open = true;
+          if (area === variants) {
+            const dlg = $<HTMLDialogElement>("#variants-dialog");
+            if (!dlg.open) dlg.showModal();
+          }
           area.focus();
           area.setSelectionRange(range.start, range.end);
           return;

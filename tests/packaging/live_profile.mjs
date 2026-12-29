@@ -20,13 +20,12 @@ async function fresh(model) {
   });
   await page.goto(target.origin);
   await expect(page.locator('#connection-dot')).toHaveClass(/connected/);
-  if (model === 'turbo') {
-    await page.locator('#connection-open').click(); await page.locator('#endpoint-model').selectOption('turbo');
-    await page.locator('#connection-form button[type=submit]').click();
-  }
+  await page.locator('#connection-open').click();
+  await page.locator('#endpoint-model').selectOption(model);
+  await page.locator('#connection-form button[type=submit]').click();
+  await page.locator('.office-tab[data-tab="vram"]').click();
   await expect(page.locator('#gpu-inline-capacity')).toHaveValue('48');
   await expect(page.locator('#gpu-profile-note')).toContainText('AMPERE_48');
-  await page.locator('.technical-details > summary').click();
   return { context, page };
 }
 try {
@@ -38,17 +37,20 @@ try {
       if (model === 'base') await writeFile(resolve(root, 'fix-ui-live-config-final.json'), JSON.stringify(config, null, 2) + '\n');
       evidence.defaults[model] = { endpoint: await page.locator('#connection-label').textContent(), capacity: 48,
         note: await page.locator('#gpu-profile-note').textContent() };
-      await page.locator('.estimate-panel').screenshot({ path: resolve(root, `fix-ui-live-${model}.png`) });
+      await page.locator('#panel-vram').screenshot({ path: resolve(root, `fix-ui-live-${model}.png`) });
+      await page.locator('.office-tab[data-tab="projects"]').click();
       await page.locator('#persist-browser').check();
       await expect(page.locator('#storage-mode-note')).toContainText('Saved in this browser');
+      await page.locator('.office-tab[data-tab="vram"]').click();
       await page.locator('#gpu-inline-capacity').fill('80');
       await expect(page.locator('#gpu-profile-note')).toContainText('Browser override: 80 GiB');
       await page.reload();
+      await page.locator('.office-tab[data-tab="vram"]').click();
       await expect(page.locator('#gpu-inline-capacity')).toHaveValue('80');
       await expect(page.locator('#gpu-profile-note')).toContainText('Endpoint default: 48 GiB');
       evidence.overrides.push({ model, capacity: 80, note: await page.locator('#gpu-profile-note').textContent() });
-      await page.locator('.technical-details > summary').click();
       await page.locator('#gpu-inline-capacity').fill('48'); await page.reload();
+      await page.locator('.office-tab[data-tab="vram"]').click();
       await expect(page.locator('#gpu-inline-capacity')).toHaveValue('48');
     } finally { await context.close(); }
   }
@@ -60,10 +62,13 @@ try {
     const { context, page } = await fresh(model);
     try {
       await page.locator('#prompt').fill('Read-only deployed capacity fixture');
+      await page.locator('.office-tab[data-tab="generation"]').click();
       await page.locator('#seed').fill('43000');
       await page.locator('#width').fill(String(fixture.width)); await page.locator('#height').fill(String(fixture.width));
+      await page.locator('#image-count').selectOption(String(fixture.count));
+      await page.locator('.office-tab[data-tab="technicals"]').click();
       await page.locator('#ref-resolution').selectOption(String(fixture.resolution));
-      await page.locator('#run-options > summary').click(); await page.locator('#image-count').selectOption(String(fixture.count));
+      await page.locator('.office-tab[data-tab="vram"]').click();
       if (fixture.references) {
         const png = await page.evaluate(() => {
           const c = document.createElement('canvas'); c.width = c.height = 1024;
@@ -75,7 +80,7 @@ try {
       }
       await expect(page.locator('.actual-route')).toHaveAttribute('data-route', fixture.route);
       evidence.routes.push({ model, ...fixture, displayed: await page.locator('.actual-route').textContent(),
-        caption: await page.locator('.memory-total').textContent() });
+        caption: await page.locator('.vram-big-num').textContent() });
     } finally { await context.close(); }
   }
   assert.equal(evidence.providerCalls.length, 0, 'This check must never call the provider.');

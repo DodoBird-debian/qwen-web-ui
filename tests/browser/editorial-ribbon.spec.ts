@@ -129,4 +129,42 @@ test.describe("Editorial Ribbon Workstation", () => {
       "Load a source image",
     );
   });
+
+  test("Find uses in prompt variants opens #variants-dialog and mobile/1280px layouts keep controls inside viewport", async ({
+    page,
+  }) => {
+    // 1. Find uses inside prompt variants opens #variants-dialog with zero error
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/");
+    const tabsOverflow = await page.evaluate(() => {
+      const nav = document.querySelector(".office-tabs")!;
+      return nav.scrollWidth > nav.clientWidth + 1;
+    });
+    expect(tabsOverflow).toBe(false);
+
+    await page
+      .locator("#reference-upload")
+      .setInputFiles([{ name: "vref.png", mimeType: "image/png", buffer: PNG_1X1 }]);
+    await openTab(page, "grid");
+    await page.locator("#open-variants-btn").click();
+    await page
+      .locator("#prompt-variants")
+      .fill("Warm | Studio shot of <image1>\nCool | Cool studio shot of <image1>");
+    await page.locator("#variants-apply").click();
+    await page.locator("#references .ref-card .ref-more-btn").first().click();
+    await page.getByRole("button", { name: "Find uses", exact: true }).click();
+    await expect(page.locator("#variants-dialog")).toBeVisible();
+    await page.locator("#variants-dialog [data-close]").click();
+
+    // 2. Mobile 390x844: #generate and Size & VRAM panel stay inside 390px viewport
+    await page.setViewportSize({ width: 390, height: 844 });
+    const genBox = await page.locator("#generate").boundingBox();
+    expect(genBox).not.toBeNull();
+    expect(genBox!.x + genBox!.width).toBeLessThanOrEqual(390.5);
+
+    await openTab(page, "vram");
+    const vramBox = await page.locator("#memory-estimate .vram-meter-box").boundingBox();
+    expect(vramBox).not.toBeNull();
+    expect(vramBox!.x + vramBox!.width).toBeLessThanOrEqual(390.5);
+  });
 });
