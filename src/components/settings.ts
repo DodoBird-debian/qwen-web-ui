@@ -76,9 +76,10 @@ export class SettingsPanel {
         this.sync();
         this.change();
       };
-      el.addEventListener("input", handler);
       if (el.tagName === "SELECT" || (el as HTMLInputElement).type === "checkbox") {
         el.addEventListener("change", handler);
+      } else {
+        el.addEventListener("input", handler);
       }
     }
 

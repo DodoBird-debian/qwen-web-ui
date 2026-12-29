@@ -61,9 +61,10 @@ export class RunControls {
         this.sync();
         change();
       };
-      el.addEventListener("input", fire);
       if (el.tagName === "SELECT" || (el as HTMLInputElement).type === "checkbox") {
         el.addEventListener("change", fire);
+      } else {
+        el.addEventListener("input", fire);
       }
     };
 

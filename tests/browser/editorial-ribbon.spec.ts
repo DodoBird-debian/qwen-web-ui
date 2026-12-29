@@ -167,4 +167,181 @@ test.describe("Editorial Ribbon Workstation", () => {
     expect(vramBox).not.toBeNull();
     expect(vramBox!.x + vramBox!.width).toBeLessThanOrEqual(390.5);
   });
+
+  test("Technicals tab handles serverAuth:false without uncaught errors, validates job IDs, and keeps #connection-label accurate (H1, M4, M5)", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+
+    await page.route("**/config.json", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          endpointId: "base12345678",
+          serverAuth: false,
+          models: {
+            base: { endpointId: "base12345678", serverAuth: false },
+            turbo: { endpointId: "turbo87654321", serverAuth: false },
+          },
+        }),
+      }),
+    );
+
+    let runpodCalls = 0;
+    await page.route("**/runpod/**", (route) => {
+      runpodCalls++;
+      return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    });
+
+    await page.goto("/");
+
+    // M5: Disconnected state must show "Connect RunPod", never the raw endpoint ID
+    await expect(page.locator("#connection-label")).toHaveText("Connect RunPod");
+
+    await openTab(page, "technicals");
+
+    // H1: [data-model-switch="base"] with serverAuth:false opens #connection-dialog pre-selected to base
+    await page.locator('[data-model-switch="base"]').click();
+    await expect(page.locator("#connection-dialog")).toBeVisible();
+    await expect(page.locator("#endpoint-model")).toHaveValue("base");
+    await expect(page.locator("#endpoint-id")).toHaveValue("base12345678");
+    await page.locator("#connection-dialog [data-close]").click();
+    await expect(page.locator("#connection-dialog")).toBeHidden();
+
+    // H1: #tech-endpoint-default with serverAuth:false opens #connection-dialog without throwing
+    await page.locator("#tech-endpoint-default").click();
+    await expect(page.locator("#connection-dialog")).toBeVisible();
+    await page.locator("#connection-dialog [data-close]").click();
+    await expect(page.locator("#connection-dialog")).toBeHidden();
+
+    // H1: #tech-model-defaults ALWAYS resets settings even when serverAuth:false
+    await openTab(page, "generation");
+    await page.locator("#aspect").selectOption("512x512");
+    await expect(page.locator("#width")).toHaveValue("512");
+    await openTab(page, "technicals");
+    await page.locator("#tech-model-defaults").click();
+    await expect(page.locator("#width")).toHaveValue("1024");
+
+    // H1 + M5: #tech-connect-btn connects to the active model's endpoint, updates #connection-label, and clears #tech-api-key
+    await page.locator("#tech-api-key").fill("rpa_test_key_123");
+    await page.locator("#tech-connect-btn").click();
+    await expect(page.locator("#connection-label")).toHaveText("turbo87654321");
+    await expect(page.locator("#tech-api-key")).toHaveValue("");
+
+    // M4: Invalid job ID in #tech-resume-id is rejected upfront with an error toast and zero RunPod calls
+    await page.locator("#tech-resume-id").fill("../invalid/job");
+    await page.locator("#tech-check-job").click();
+    await expect(page.locator("#toast")).toContainText("valid RunPod job ID");
+    expect(runpodCalls).toBe(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test("Stage #view-editor switches back from Results in generate mode (M1)", async ({
+    page,
+  }) => {
+    await page.route("**/config.json", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ endpointId: "ep123456", serverAuth: true }),
+      }),
+    );
+    await page.route("**/runpod/ep123456/run", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ id: "job-m1-1", status: "IN_QUEUE" }),
+      }),
+    );
+    await page.route("**/runpod/ep123456/status/job-m1-1", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: "job-m1-1",
+          status: "COMPLETED",
+          output: {
+            images: [{ data: PNG_1X1.toString("base64"), mime: "image/png", seed: 42 }],
+          },
+        }),
+      }),
+    );
+
+    await page.goto("/");
+    await page.locator("#prompt").fill("Studio ceramic teapot");
+    await expect(page.locator("#generate")).toBeEnabled();
+    await page.locator("#generate").click();
+
+    await expect(page.locator("#results")).toBeVisible();
+    await expect(page.locator("#view-results")).toHaveAttribute("aria-pressed", "true");
+
+    // M1: Clicking #view-editor in generate mode genuinely returns to editor/empty state
+    await page.locator("#view-editor").click();
+    await expect(page.locator("#results")).toBeHidden();
+    await expect(page.locator("#empty-state")).toBeVisible();
+    await expect(page.locator("#view-editor")).toHaveAttribute("aria-pressed", "true");
+
+    // Clicking #view-results returns to Results
+    await page.locator("#view-results").click();
+    await expect(page.locator("#results")).toBeVisible();
+    await expect(page.locator("#view-results")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("Projects dropdown updates live on save and restores clicked project directly (M2)", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.locator("#prompt").fill("Saved lighthouse scene");
+    await openTab(page, "projects");
+
+    await page.locator("#save-project").click();
+    await expect(page.locator("#projects-tab-badge")).toHaveText("1");
+    await expect(page.locator("#projects-dropdown-label")).toHaveText(
+      "Saved projects / series (1)",
+    );
+
+    // Mutate prompt, then restore directly via Projects dropdown
+    await page.locator("#prompt").fill("Temporary draft prompt");
+    await page.locator("#projects-dropdown-trigger").click();
+    await expect(page.locator("#projects-dropdown-menu")).toBeVisible();
+    await page
+      .locator("#projects-dropdown-menu .dropdown-item", {
+        hasText: "Saved lighthouse scene",
+      })
+      .click();
+
+    // Must restore directly without opening the #content-dialog modal
+    await expect(page.locator("#prompt")).toHaveValue("Saved lighthouse scene");
+    await expect(page.locator("#content-dialog")).toBeHidden();
+  });
+
+  test("Checking #outpaint-enabled from generate mode switches to inpaint outpaint mode (M3) and .ref-dims preserves file size after refresh (M6)", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // M6: Upload reference, insert <image1>, wait for debounced refresh(), verify .ref-dims keeps byte size
+    await page
+      .locator("#reference-upload")
+      .setInputFiles([{ name: "mug.png", mimeType: "image/png", buffer: PNG_1X1 }]);
+    const dims = page.locator("#references .ref-card .ref-dims").first();
+    await expect(dims).toHaveText(/\d+\s*(B|KB|MB)/);
+
+    await page.locator("#references .ref-card .ref-btn-insert").first().click();
+    await expect(page.locator("[data-reference-uses]").first()).toHaveText("1 prompt uses");
+    // .ref-dims must NOT be clobbered to "1 prompt uses"
+    await expect(dims).toHaveText(/\d+\s*(B|KB|MB)/);
+    await expect(dims).toHaveAttribute("title", /1 prompt uses/);
+
+    // M3: From generate mode, open Edit & Mask tab and check #outpaint-enabled
+    await openTab(page, "edit");
+    await page.locator("#outpaint-enabled").check();
+    await expect(page.locator("#open-outpaint")).toHaveClass(/\bactive\b/);
+    await expect(page.locator("#outpaint-controls")).toHaveJSProperty("hidden", false);
+    await expect(page.locator("#edit-mode-label")).toHaveText("Edit mode: Extend edges");
+    await expect(page.locator("#generate")).toContainText("Extend canvas");
+  });
 });

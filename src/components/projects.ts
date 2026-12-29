@@ -37,6 +37,7 @@ export function bindProjects(context: {
   dialog: (title: string) => HTMLElement;
   capture: () => Promise<WorkspaceProject>;
   restore: (project: Project) => Promise<void>;
+  onChange?: () => void;
 }) {
   let selected: string | undefined;
   let busy = false;
@@ -53,6 +54,7 @@ export function bindProjects(context: {
         title: snapshot.input.prompt.slice(0, 60) || "Untitled project",
       });
       selected = id;
+      context.onChange?.();
       toast(
         persistenceEnabled()
           ? "Project saved in this browser."
@@ -100,6 +102,7 @@ export function bindProjects(context: {
                 await remove("projects", project.id);
                 item.remove();
                 if (selected === project.id) selected = undefined;
+                context.onChange?.();
               } finally {
                 busy = false;
               }

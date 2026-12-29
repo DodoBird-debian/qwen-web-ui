@@ -355,6 +355,7 @@ $("#persist-browser").addEventListener("change", async () => {
     await drafts?.sync();
     await refreshSavedSeries();
     await imageHistory.restore();
+    await refreshProjectsDropdown();
     renderMode();
     toast(
       enabled
@@ -477,7 +478,8 @@ function dialog(title: string): HTMLElement {
   const body = $("#content-body");
   body.className = "";
   body.replaceChildren();
-  $<HTMLDialogElement>("#content-dialog").showModal();
+  const el = $<HTMLDialogElement>("#content-dialog");
+  if (!el.open) el.showModal();
   return body;
 }
 document.addEventListener("click", (event) => {
@@ -570,9 +572,7 @@ function renderMode() {
   document.querySelectorAll<HTMLElement>(".modes .mode").forEach(element =>
     element.setAttribute("aria-pressed", String(element.classList.contains("active"))));
   const hasResults = hasReceivedOutput(viewedJob) || !!runner || hasReceivedOutput(manager.current);
-  const showingResults =
-    hasResults &&
-    (mode !== "inpaint" || workspaceView === "results");
+  const showingResults = hasResults && workspaceView === "results";
   $(".workspace").classList.toggle("workspace-showing-results", showingResults);
   $(".workspace").classList.toggle(
     "workspace-editing",
@@ -869,6 +869,7 @@ async function runAutoFitReferences() {
     $<HTMLButtonElement>("#auto-fit-references"),
     $<HTMLButtonElement>("#validation-auto-fit"),
   ];
+  const originalLabels = buttons.map((btn) => btn.textContent || "Auto-fit 10 MB");
   autoFitting = true;
   for (const btn of buttons) {
     btn.disabled = true;
@@ -1026,10 +1027,10 @@ async function runAutoFitReferences() {
     toast(error instanceof Error ? error.message : String(error), true);
   } finally {
     autoFitting = false;
-    for (const btn of buttons) {
+    buttons.forEach((btn, i) => {
       btn.disabled = false;
-      btn.textContent = "Auto-fit references to 10 MB";
-    }
+      btn.textContent = originalLabels[i];
+    });
     helper.removeAttribute("aria-busy");
     scheduleRefresh();
   }
@@ -1137,7 +1138,12 @@ async function refresh() {
     "[data-reference-uses]",
   )) {
     const index = ordered().findIndex(r => r.id === item.dataset.referenceUses);
-    item.textContent = `${promptUses(index)} prompt uses`;
+    const uses = promptUses(index);
+    item.textContent = `${uses} prompt uses`;
+    const dims = item.closest(".ref-meta")?.querySelector<HTMLElement>(".ref-dims");
+    if (dims?.dataset.refBaseTitle) {
+      dims.title = `${dims.dataset.refBaseTitle} · ${uses} prompt uses`;
+    }
   }
   const requestVersion = version,
     raw = rawInput();
@@ -1272,6 +1278,8 @@ async function refresh() {
   } catch {
     $("#memory-estimate").textContent =
       "Complete valid generation settings to estimate memory.";
+    const vramBadge = document.querySelector("#vram-tab-badge");
+    if (vramBadge) vramBadge.textContent = `— / ${profile.gpuGiB} GiB`;
   }
   try {
     if (failure) throw new Error(failure);
@@ -1359,6 +1367,15 @@ for (const id of [
   "extend-seam",
 ])
   $("#" + id).addEventListener("input", () => {
+    if (
+      id === "outpaint-enabled" &&
+      $<HTMLInputElement>("#outpaint-enabled").checked &&
+      mode !== "inpaint"
+    ) {
+      ribbon.selectTab("edit");
+      setMode("inpaint");
+      return;
+    }
     renderMode();
     scheduleRefresh();
   });
@@ -1600,6 +1617,7 @@ async function refreshSavedSeries() {
       }, "text-button"));
     list.append(row);
   }
+  void refreshProjectsDropdown();
 }
 $("#saved-series > summary").addEventListener("click", () => {
   void refreshSavedSeries().catch(() => toast("Saved series could not be loaded.", true));
@@ -1932,6 +1950,7 @@ function showJob(record: SavedJob) {
     workspaceView = "results";
     renderMode();
     if (firstPresentation) $("#results").scrollIntoView({ block: "start" });
+    void refreshProjectsDropdown();
   }
 }
 async function resume(record: SavedJob, refresh = false) {
@@ -2255,7 +2274,14 @@ async function restoreProject(project: WorkspaceProject) {
   renderRefs();
   scheduleRefresh();
 }
-const forgetProject = bindProjects({ dialog, capture: captureProject, restore: restoreProject });
+const forgetProject = bindProjects({
+  dialog,
+  capture: captureProject,
+  restore: restoreProject,
+  onChange: () => {
+    void refreshProjectsDropdown();
+  },
+});
 drafts = bindDraftRecovery<EditorDraft>($("#draft-recovery"), {
   signature: draftSignature,
   capture: async () => {
@@ -2280,7 +2306,10 @@ bindHistory({
   resume,
   reuse,
   view: viewHistoryJob,
-  removed: (id) => imageHistory.forget(id),
+  removed: (id) => {
+    imageHistory.forget(id);
+    void refreshProjectsDropdown();
+  },
 });
 
 async function restorePendingSubmission() {
@@ -2332,7 +2361,7 @@ function syncTechnicalsBar() {
   if (modelName) modelName.textContent = MODEL_LABELS[connections.model];
   const connLabel = document.querySelector<HTMLElement>("#connection-label");
   if (connLabel) {
-    connLabel.textContent = endpoint || "Connect RunPod";
+    connLabel.textContent = hasConnection() ? endpoint : "Connect RunPod";
     connLabel.title = MODEL_LABELS[connections.model];
   }
   const dot = document.querySelector("#connection-dot");
@@ -2384,7 +2413,7 @@ async function refreshProjectsDropdown() {
     ]);
     const totalSaved = projects.length + seriesRecords.length;
     if (label) label.textContent = `Saved projects / series (${totalSaved})`;
-    if (badge) badge.textContent = String(Math.max(jobs.length, totalSaved));
+    if (badge) badge.textContent = String(totalSaved);
     const historyBtn = document.querySelector<HTMLButtonElement>("#history-open");
     if (historyBtn) historyBtn.textContent = jobs.length ? `↶ Job history (${jobs.length})` : "↶ Job history";
 
@@ -2401,7 +2430,9 @@ async function refreshProjectsDropdown() {
         );
         item.addEventListener("click", () => {
           ribbon.closeDropdowns();
-          $("#project-open").click();
+          void restoreProject(project).catch((error) =>
+            toast(error instanceof Error ? error.message : String(error), true),
+          );
         });
         menu.append(item);
       }
@@ -2490,21 +2521,30 @@ document.querySelector("#shortcuts-open")?.addEventListener("click", () => {
   body.append(listEl);
 });
 
-for (const switchBtn of document.querySelectorAll<HTMLButtonElement>("[data-model-switch]")) {
-  switchBtn.addEventListener("click", () => {
-    const model = switchBtn.dataset.modelSwitch as ModelVariant;
-    const saved = connections.saved[model];
-    const targetEndpoint = saved.endpoint || connections.presets[model].endpointId;
-    if (!targetEndpoint) {
-      $("#connection-open").click();
-      return;
-    }
+function openConnectionDialogFor(targetEndpoint?: string, targetModel?: ModelVariant) {
+  refreshConnection(targetEndpoint, targetModel);
+  const connDialog = $<HTMLDialogElement>("#connection-dialog");
+  if (!connDialog.open) connDialog.showModal();
+}
+
+function connectTechnicalsEndpoint(
+  model: ModelVariant,
+  targetEndpoint: string,
+  key: string,
+  options?: {
+    openDialogOnError?: boolean;
+    fallbackToast?: string;
+    silentOnError?: boolean;
+  },
+): boolean {
+  try {
     if (endpoint && profileManual) saveProfile(endpoint, profile);
-    connections.connect(model, targetEndpoint, saved.key);
+    connections.connect(model, targetEndpoint, key);
     endpoint = connections.current.endpoint;
     profile = endpointProfile();
     settings.setTurbo(model === "turbo");
     runControls.setTurbo(model === "turbo");
+    $<HTMLInputElement>("#tech-api-key").value = "";
     try {
       if (persistenceEnabled()) connections.persist();
     } catch {
@@ -2513,7 +2553,36 @@ for (const switchBtn of document.querySelectorAll<HTMLButtonElement>("[data-mode
     refreshConnection();
     syncTechnicalsBar();
     scheduleRefresh();
-    toast(`Switched to ${MODEL_LABELS[model]}.`);
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (options?.openDialogOnError) {
+      openConnectionDialogFor(targetEndpoint, model);
+      toast(options.fallbackToast || message);
+    } else if (!options?.silentOnError) {
+      toast(message, true);
+    }
+    return false;
+  }
+}
+
+for (const switchBtn of document.querySelectorAll<HTMLButtonElement>("[data-model-switch]")) {
+  switchBtn.addEventListener("click", () => {
+    const model = switchBtn.dataset.modelSwitch as ModelVariant;
+    const saved = connections.saved[model];
+    const targetEndpoint = saved.endpoint || connections.presets[model].endpointId;
+    if (!targetEndpoint) {
+      openConnectionDialogFor(undefined, model);
+      return;
+    }
+    if (
+      connectTechnicalsEndpoint(model, targetEndpoint, saved.key, {
+        openDialogOnError: true,
+        fallbackToast: `Enter a RunPod API key to connect to ${MODEL_LABELS[model]}.`,
+      })
+    ) {
+      toast(`Switched to ${MODEL_LABELS[model]}.`);
+    }
   });
 }
 
@@ -2541,17 +2610,12 @@ document.querySelector("#tech-connect-btn")?.addEventListener("click", () => {
   const model = connections.model;
   const targetEndpoint = endpoint || connections.presets[model].endpointId;
   if (!targetEndpoint) {
-    $("#connection-open").click();
+    openConnectionDialogFor(undefined, model);
     return;
   }
-  connections.connect(model, targetEndpoint, enteredKey);
-  endpoint = connections.current.endpoint;
-  profile = endpointProfile();
-  keyInput.value = "";
-  refreshConnection();
-  syncTechnicalsBar();
-  scheduleRefresh();
-  toast("API key saved in this tab's memory.");
+  if (connectTechnicalsEndpoint(model, targetEndpoint, enteredKey)) {
+    toast("API key saved in this tab's memory.");
+  }
 });
 
 document.querySelector("#tech-endpoint-default")?.addEventListener("click", () => {
@@ -2561,27 +2625,32 @@ document.querySelector("#tech-endpoint-default")?.addEventListener("click", () =
     toast("No server default endpoint configured for this model.", true);
     return;
   }
-  connections.connect(model, defaultEp, "");
-  endpoint = connections.current.endpoint;
-  profile = endpointProfile();
-  $<HTMLInputElement>("#tech-api-key").value = "";
-  refreshConnection();
-  syncTechnicalsBar();
-  scheduleRefresh();
-  toast("Restored endpoint default.");
+  if (
+    connectTechnicalsEndpoint(model, defaultEp, "", {
+      openDialogOnError: true,
+      fallbackToast: "Enter a RunPod API key to connect to the default endpoint.",
+    })
+  ) {
+    toast("Restored endpoint default.");
+  }
 });
 
 document.querySelector("#tech-model-defaults")?.addEventListener("click", () => {
   const model = connections.model;
   const defaultEp = connections.presets[model].endpointId;
-  if (defaultEp) {
-    connections.connect(model, defaultEp, "");
-    endpoint = connections.current.endpoint;
-    profile = endpointProfile();
-    syncTechnicalsBar();
-  }
   settings.reset();
-  toast("Restored model defaults.");
+  if (defaultEp) {
+    const ok = connectTechnicalsEndpoint(model, defaultEp, "", {
+      silentOnError: true,
+    });
+    if (ok) {
+      toast("Restored model defaults.");
+    } else {
+      toast("Restored model settings. Enter a RunPod API key to connect to the default endpoint.");
+    }
+  } else {
+    toast("Restored model defaults.");
+  }
 });
 
 document.querySelector("#tech-check-job")?.addEventListener("click", async () => {
@@ -2589,8 +2658,12 @@ document.querySelector("#tech-check-job")?.addEventListener("click", async () =>
   const jobId = idInput.value.trim();
   if (!jobId) {
     const reconcile = document.querySelector<HTMLButtonElement>("#series-reconcile");
-    if (reconcile && !reconcile.hidden) reconcile.click();
+    if (reconcile && !reconcile.hidden && !reconcile.disabled) reconcile.click();
     else toast("Enter a RunPod job ID to check.", true);
+    return;
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(jobId)) {
+    toast("Enter a valid RunPod job ID (letters, numbers, hyphens, and underscores only).", true);
     return;
   }
   if (!hasConnection()) {
@@ -2598,8 +2671,7 @@ document.querySelector("#tech-check-job")?.addEventListener("click", async () =>
     return;
   }
   const recordId = `${endpoint}:${jobId}`;
-  const saved = await getJob(recordId);
-  const record: SavedJob = saved ?? {
+  const record: SavedJob = {
     id: recordId,
     runpodId: jobId,
     endpoint,
@@ -2613,13 +2685,13 @@ document.querySelector("#tech-check-job")?.addEventListener("click", async () =>
 
 document.querySelector("#tech-retry-failed")?.addEventListener("click", () => {
   const retryBtn = document.querySelector<HTMLButtonElement>("#series-retry");
-  if (retryBtn && !retryBtn.hidden) retryBtn.click();
+  if (retryBtn && !retryBtn.hidden && !retryBtn.disabled) retryBtn.click();
   else toast("No failed series images to retry.");
 });
 
 document.querySelector("#tech-continue-missing")?.addEventListener("click", () => {
   const contBtn = document.querySelector<HTMLButtonElement>("#series-continue");
-  if (contBtn && !contBtn.hidden) contBtn.click();
+  if (contBtn && !contBtn.hidden && !contBtn.disabled) contBtn.click();
   else toast("No missing series images to continue.");
 });
 
@@ -2664,7 +2736,6 @@ async function initialize() {
   }
   syncTechnicalsBar();
   populatePresetsDropdown();
-  await refreshProjectsDropdown();
   manager.setHistoryLimit(historyLimit);
   try { await restorePendingSubmission(); } catch { toast("The saved RunPod receipt could not be loaded.", true); }
   try { await imageHistory.restore(); } catch { toast("Saved image history could not be loaded.", true); }
@@ -2672,6 +2743,7 @@ async function initialize() {
     await drafts?.sync(!prompt.value.trim() && !negative.value && !references.length && !editor.loaded);
   } catch { toast("The saved draft could not be loaded.", true); }
   try { await refreshSavedSeries(); } catch { toast("Saved series could not be loaded.", true); }
+  await refreshProjectsDropdown();
   refreshConnection();
   renderRefs();
   renderMode();

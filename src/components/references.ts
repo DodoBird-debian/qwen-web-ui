@@ -77,6 +77,7 @@ export function renderReferences(
     const dialog = $<HTMLDialogElement>("#content-dialog");
     $("#content-title").textContent = `Reference <image${index + offset + 1}>`;
     const body = $("#content-body");
+    body.className = "";
     body.replaceChildren();
 
     const wrap = node("div", "ribbon-col");
@@ -226,8 +227,12 @@ export function renderReferences(
 
     const meta = node("div", "ref-meta");
     const dims = node("span", "ref-dims", bytesLabel(reference.blob.size));
-    dims.title = `${reference.width}×${reference.height} · ${bytesLabel(reference.base64.length)} base64 · ${actions.uses(index)} uses`;
-    dims.dataset.referenceUses = reference.id;
+    const baseTitle = `${reference.width}×${reference.height} · ${bytesLabel(reference.base64.length)} base64`;
+    dims.dataset.refBaseTitle = baseTitle;
+    dims.title = `${baseTitle} · ${actions.uses(index)} prompt uses`;
+
+    const usesEl = node("span", "ref-uses-sr", `${actions.uses(index)} prompt uses`);
+    usesEl.dataset.referenceUses = reference.id;
 
     const cardActions = node("div", "ref-actions");
     const insertBtn = button("Insert", () => actions.insert(index), "ref-btn ref-btn-insert");
@@ -238,7 +243,7 @@ export function renderReferences(
     deleteBtn.setAttribute("aria-label", `Remove reference ${index + 1}`);
 
     cardActions.append(insertBtn, deleteBtn);
-    meta.append(dims, cardActions);
+    meta.append(dims, usesEl, cardActions);
 
     item.addEventListener("dragstart", (event) => {
       if (

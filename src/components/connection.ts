@@ -41,9 +41,10 @@ export function bindConnection(context: ConnectionContext) {
     $("#health-result").hidden = true;
     syncKeyRequirement();
   };
-  const refresh = (target?: string) => {
+  const refresh = (target?: string, targetModel?: ModelVariant) => {
     draft = { base: { ...connections.saved.base }, turbo: { ...connections.saved.turbo } };
-    selected = target ? (["base", "turbo"] as const).find(m => draft[m].endpoint === target) ?? connections.model : connections.model;
+    selected = targetModel
+      ?? (target ? (["base", "turbo"] as const).find(m => draft[m].endpoint === target) ?? connections.model : connections.model);
     if (target) draft[selected] = { endpoint: target, key: draft[selected].endpoint === target ? draft[selected].key : "" };
     showDraft();
   };
