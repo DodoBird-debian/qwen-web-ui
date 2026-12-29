@@ -180,6 +180,7 @@ test("a corrupt image does not discard later valid images in the same response",
   const received = JSON.parse(Buffer.concat(chunks).toString());
   expect(received.output.images[1]).toMatchObject({ seed: 42, width: 512, image_base64: png });
   await page.reload();
+  await openTab(page, "projects");
   await page.locator('[data-history-job="mixed"]').click();
   await expect(page.locator(".result-seed")).toHaveText(["Seed 41", "Seed 43"]);
   await expect(page.locator(".response-recovery")).toContainText("Image 2");

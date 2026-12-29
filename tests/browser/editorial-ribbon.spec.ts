@@ -344,4 +344,124 @@ test.describe("Editorial Ribbon Workstation", () => {
     await expect(page.locator("#edit-mode-label")).toHaveText("Edit mode: Extend edges");
     await expect(page.locator("#generate")).toContainText("Extend canvas");
   });
+
+  test("Tapping the active ribbon tab collapses the ribbon deck; tapping again or another tab re-opens it", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const deck = page.locator(".ribbon-deck");
+    await expect(deck).toBeVisible();
+
+    // Tap active tab (generation) -> collapses deck
+    await page.locator('.office-tab[data-tab="generation"]').click();
+    await expect(deck).toBeHidden();
+    await expect(page.locator('.office-tab[data-tab="generation"]')).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
+    // Tap same tab again -> re-opens deck
+    await page.locator('.office-tab[data-tab="generation"]').click();
+    await expect(deck).toBeVisible();
+    await expect(page.locator('.office-tab[data-tab="generation"]')).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    // Collapse again, then tap another tab -> opens that tab
+    await page.locator('.office-tab[data-tab="generation"]').click();
+    await expect(deck).toBeHidden();
+    await page.locator('.office-tab[data-tab="edit"]').click();
+    await expect(deck).toBeVisible();
+    await expect(page.locator("#panel-edit")).toBeVisible();
+  });
+
+  test("Image history lives inside the Projects tab and Inspector modal is full-width, fitted, JSON-collapsed, and backdrop-closable", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto("/");
+    const pngBase64 = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 512;
+      const ctx = c.getContext("2d")!;
+      ctx.fillStyle = "#3a6e4c";
+      ctx.fillRect(0, 0, 512, 512);
+      return c.toDataURL("image/png").split(",")[1];
+    });
+    await page.route("**/api/runpod/**", async (route) => {
+      if (route.request().url().endsWith("/run")) {
+        return route.fulfill({ json: { id: "inspect-job-1", status: "IN_QUEUE" } });
+      }
+      return route.fulfill({
+        json: {
+          id: "inspect-job-1",
+          status: "COMPLETED",
+          output: {
+            images: [
+              {
+                image_base64: pngBase64,
+                mime_type: "image/png",
+                width: 512,
+                height: 512,
+                seed: 777,
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    await page.locator("#connection-open").click();
+    await page.locator("#endpoint-id").fill("inspect-ep");
+    await page.locator("#api-key").fill("inspect-key");
+    await page.locator("#connection-form button[type=submit]").click();
+
+    await page.locator("#width").fill("512");
+    await page.locator("#height").fill("512");
+    await page.locator("#seed").fill("777");
+    await page.locator("#prompt").fill("Greenhouse test");
+    await expect(page.locator("#generate")).toBeEnabled();
+    await page.locator("#generate").click();
+    await expect(page.locator(".raw-variant img")).toHaveCount(1);
+
+    // Image history is NOT visible on the main page when Generation tab is active
+    await expect(page.locator("#panel-projects #image-history")).toHaveCount(1);
+    await expect(page.locator("#image-history")).toBeHidden();
+    await openTab(page, "projects");
+    await expect(page.locator("#image-history")).toBeVisible();
+    await expect(page.locator("#image-history .image-history-card")).toHaveCount(1);
+
+    // Open inspector
+    await page.locator(".raw-variant").getByRole("button", { name: "Inspect raw", exact: true }).click();
+    const dialog = page.locator("dialog.inspector");
+    await expect(dialog).toBeVisible();
+
+    // Full desktop width (not mobile 560px)
+    const box = await dialog.boundingBox();
+    expect(box).toBeTruthy();
+    expect(box!.width).toBeGreaterThan(1000);
+
+    // JSON metadata is collapsed by default so it never obscures the image
+    await expect(dialog.locator(".inspection-details")).not.toHaveAttribute("open", "");
+    await expect(dialog.locator(".inspection-metadata")).toBeHidden();
+
+    // Canvas fits inside .inspection-viewport without overflowing
+    const fitCheck = await dialog.evaluate((el) => {
+      const vp = el.querySelector(".inspection-viewport")!.getBoundingClientRect();
+      const canvas = el.querySelector(".inspection-stage canvas")!.getBoundingClientRect();
+      return {
+        canvasW: canvas.width,
+        canvasH: canvas.height,
+        vpW: vp.width,
+        vpH: vp.height,
+      };
+    });
+    expect(fitCheck.canvasW).toBeLessThanOrEqual(fitCheck.vpW);
+    expect(fitCheck.canvasH).toBeLessThanOrEqual(fitCheck.vpH);
+
+    // Clicking outside the modal (backdrop) closes it
+    await page.mouse.click(4, 4);
+    await expect(dialog).toHaveCount(0);
+  });
 });

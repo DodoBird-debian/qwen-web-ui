@@ -8,33 +8,53 @@ export type RibbonTab =
 
 export interface RibbonController {
   activeTab: () => RibbonTab;
+  isCollapsed: () => boolean;
   selectTab: (tab: RibbonTab) => void;
   closeDropdowns: () => void;
 }
 
 export function bindRibbon(onTabChange?: (tab: RibbonTab) => void): RibbonController {
   let current: RibbonTab = "generation";
+  let collapsed = false;
+  const deck = document.querySelector<HTMLElement>(".ribbon-deck");
   const tabs = [...document.querySelectorAll<HTMLButtonElement>(".office-tab")];
   const panels = [...document.querySelectorAll<HTMLElement>(".ribbon-panel")];
 
-  function selectTab(tab: RibbonTab) {
-    current = tab;
+  function syncTabState() {
+    deck?.classList.toggle("collapsed", collapsed);
     for (const button of tabs) {
-      const active = button.dataset.tab === tab;
+      const active = button.dataset.tab === current;
       button.classList.toggle("active", active);
+      button.classList.toggle("ribbon-collapsed", active && collapsed);
       button.setAttribute("aria-selected", String(active));
+      button.setAttribute("aria-expanded", String(active && !collapsed));
     }
     for (const panel of panels) {
-      panel.classList.toggle("active", panel.id === `panel-${tab}`);
+      panel.classList.toggle("active", panel.id === `panel-${current}`);
     }
+  }
+
+  function selectTab(tab: RibbonTab) {
+    current = tab;
+    collapsed = false;
+    syncTabState();
     closeDropdowns();
     onTabChange?.(tab);
   }
 
+  syncTabState();
+
   for (const button of tabs) {
     button.addEventListener("click", () => {
       const tab = button.dataset.tab as RibbonTab | undefined;
-      if (tab) selectTab(tab);
+      if (!tab) return;
+      if (tab === current && !collapsed) {
+        collapsed = true;
+        syncTabState();
+        closeDropdowns();
+      } else {
+        selectTab(tab);
+      }
     });
   }
 
@@ -92,6 +112,7 @@ export function bindRibbon(onTabChange?: (tab: RibbonTab) => void): RibbonContro
 
   return {
     activeTab: () => current,
+    isCollapsed: () => collapsed,
     selectTab,
     closeDropdowns,
   };

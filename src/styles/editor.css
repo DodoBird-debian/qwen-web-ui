@@ -344,38 +344,132 @@
 }
 
 /* Fullscreen & Modal Inspector */
-.inspector[open] {
+dialog.inspector {
+  max-width: min(1400px, 96vw);
+  width: 96vw;
+  height: 92vh;
+  max-height: 92vh;
+  padding: 16px 20px;
+  overflow: hidden;
+}
+
+dialog.inspector[open] {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.inspector-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+dialog.inspector .dialog-heading {
+  margin-bottom: 0;
+  padding-bottom: 8px;
+  flex-shrink: 0;
 }
 
-.inspector-stage {
+.inspection-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.inspection-tools .inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.inspection-tools select,
+.inspection-tools button {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.inspection-tools button:hover {
+  border-color: var(--blue-500);
+  color: var(--blue-600);
+  background: var(--blue-50);
+}
+
+dialog.inspector > .notice {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.inspection-viewport {
   position: relative;
-  min-height: 360px;
-  max-height: 62vh;
-  overflow: hidden;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
   display: grid;
   place-items: center;
+  padding: 16px;
   touch-action: none;
 }
 
-.inspector:fullscreen {
+.inspection-stage {
+  position: relative;
+  flex-shrink: 0;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+}
+
+.inspection-stage canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.inspection-details {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border-light);
+  padding-top: 6px;
+}
+
+.inspection-details > summary {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.inspection-metadata {
+  max-height: 180px;
+  overflow: auto;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-page);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+dialog.inspector:fullscreen {
+  max-width: 100vw;
+  width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  border: none;
+  border-radius: 0;
   background: var(--bg-page);
   padding: 16px;
 }
 
-.inspector:fullscreen .inspector-stage {
+dialog.inspector:fullscreen .inspection-viewport {
   flex: 1;
   max-height: none;
 }

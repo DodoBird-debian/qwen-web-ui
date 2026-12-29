@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { setPersistence } from "./_ribbon";
+import { openTab, setPersistence } from "./_ribbon";
 
 async function startStudio(page: Page, endpoint = "timing-endpoint") {
   await page.goto("/");
@@ -484,6 +484,7 @@ test("Retry saving result re-attempts IndexedDB write, keeps error while still f
   expect(storedFrames[0].width).toBe(512);
   expect(storedFrames[0].height).toBe(512);
 
+  await openTab(page, "projects");
   const imageHistory = page.locator("#image-history");
   await expect(imageHistory).toBeVisible();
   const historyCard = imageHistory.locator(".image-history-card").first();

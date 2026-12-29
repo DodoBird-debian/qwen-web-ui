@@ -252,6 +252,7 @@ test('opening a corrupted saved job in the Studio UI displays its saved image re
   });
 
   await page.goto('/');
+  await openTab(page, 'projects');
   const card = page.locator('[data-history-job="corrupt-ui"]');
   await expect(card).toBeVisible();
   await card.click();

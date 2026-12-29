@@ -95,8 +95,12 @@ async function openPage(fixtureState, init) {
   return page;
 }
 async function openTab(page, tab) {
-  await page.locator(`.office-tab[data-tab="${tab}"]`).click();
-  await expect(page.locator(`#panel-${tab}`)).toHaveClass(/\bactive\b/);
+  const panel = page.locator(`#panel-${tab}`);
+  if (!(await panel.isVisible())) {
+    await page.locator(`.office-tab[data-tab="${tab}"]`).click();
+  }
+  await expect(panel).toHaveClass(/\bactive\b/);
+  await expect(panel).toBeVisible();
 }
 async function persist(page) {
   await openTab(page, "projects");

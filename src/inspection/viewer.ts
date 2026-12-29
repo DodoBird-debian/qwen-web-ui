@@ -98,10 +98,25 @@ export function openViewer(
     viewport = node("div", "inspection-viewport checkerboard"),
     stage = node("div", "inspection-stage"),
     canvas = node("canvas"),
+    details = node("details", "inspection-details"),
+    summary = node("summary", "", "JSON metadata"),
     metadata = node("pre", "inspection-metadata");
   stage.append(canvas);
   viewport.append(stage);
-  dialog.append(status, viewport, metadata);
+  details.append(summary, metadata);
+  dialog.append(status, viewport, details);
+  dialog.addEventListener("click", (event) => {
+    if (event.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    if (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    ) {
+      dialog.close();
+    }
+  });
   document.body.append(dialog);
   let index = initial,
     zoom = 1,

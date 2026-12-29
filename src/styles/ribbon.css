@@ -122,6 +122,12 @@
   border-radius: 2px 2px 0 0;
 }
 
+.office-tab.active.ribbon-collapsed {
+  border-bottom-color: transparent;
+  margin-bottom: 0;
+  background: var(--bg-subtle);
+}
+
 .tab-badge {
   font-family: var(--font-mono);
   font-size: 10px;
@@ -208,6 +214,10 @@
   display: flex;
   align-items: stretch;
   position: relative;
+}
+
+.ribbon-deck.collapsed {
+  display: none;
 }
 
 .ribbon-panel {

@@ -512,6 +512,28 @@ export function layout(): string {
             </div>
             <div class="ribbon-group-label">Prompt Library</div>
           </div>
+
+          <!-- IMAGE HISTORY FILMSTRIP -->
+          <div class="ribbon-group ribbon-group-grow">
+            <div class="ribbon-controls">
+              <section id="image-history" class="image-history" aria-label="Image history" hidden>
+                <div class="section-heading">
+                  <h2>
+                    <button type="button" id="history-toggle" class="text-button" aria-expanded="true" aria-controls="image-history-content">Image history ▾</button>
+                    <span id="image-history-count" class="subtle"></span>
+                  </h2>
+                  <div class="button-row">
+                    <button type="button" id="history-current" class="text-button" hidden>Current generation</button>
+                  </div>
+                </div>
+                <div id="image-history-content">
+                  <div id="image-history-list" class="image-history-list"></div>
+                  <p id="image-history-note" class="subtle"></p>
+                </div>
+              </section>
+            </div>
+            <div class="ribbon-group-label">Image History</div>
+          </div>
         </div>
 
         <!-- TAB 6: TECHNICALS -->
@@ -666,22 +688,6 @@ export function layout(): string {
             </div>
           </div>
         </div>
-
-        <section id="image-history" class="image-history" aria-label="Image history" hidden>
-          <div class="section-heading">
-            <h2>
-              <button type="button" id="history-toggle" class="text-button" aria-expanded="true" aria-controls="image-history-content">Image history ▾</button>
-              <span id="image-history-count" class="subtle"></span>
-            </h2>
-            <div class="button-row">
-              <button type="button" id="history-current" class="text-button" hidden>Current generation</button>
-            </div>
-          </div>
-          <div id="image-history-content">
-            <div id="image-history-list" class="image-history-list"></div>
-            <p id="image-history-note" class="subtle"></p>
-          </div>
-        </section>
 
         <div id="output-budget" class="sr-status"></div>
         <div id="job-status" class="sr-status" role="status">Ready when you are.</div>

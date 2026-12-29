@@ -181,6 +181,7 @@ test("Generate shortcut uses submission guards, terminal activity unsticks, and 
   await expect(page.locator("#generation-state")).toHaveText("Generation completed");
   await expect(page.locator("#generation-activity")).not.toHaveClass(/\bactive\b/);
   await expect(page.locator("#generation-activity")).toHaveAttribute("data-state", "COMPLETED");
+  await openTab(page, "projects");
   await page.locator("#history-toggle").click();
   await expect(page.locator("#image-history-content")).toBeHidden();
   await expect(page.locator("#history-toggle")).toHaveAttribute("aria-expanded", "false");

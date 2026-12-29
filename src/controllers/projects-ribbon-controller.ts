@@ -162,7 +162,11 @@ export function bindProjectsRibbonController(ctx: ProjectsRibbonContext) {
     ?.addEventListener("click", () => {
       const historySection = $("#image-history");
       if (ctx.imageHistory.hasImages) {
-        historySection.hidden = !historySection.hidden;
+        if (historySection.hidden) {
+          historySection.hidden = false;
+        } else {
+          $("#history-toggle").click();
+        }
       } else {
         $("#history-open").click();
       }

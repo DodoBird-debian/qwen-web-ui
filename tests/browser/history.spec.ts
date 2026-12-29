@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { selectCreateMode, selectEditMode, setPersistence } from "./_ribbon";
+import { openTab, selectCreateMode, selectEditMode, setPersistence } from "./_ribbon";
 
 async function start(page: Page) {
   await page.route("**/config.json", route => route.fulfill({ json: { historyLimit: 1 } }));
@@ -48,15 +48,18 @@ test("image history survives menu changes, newer runs, retention limits and opt-
     () => selectCreateMode(page),
   ]) {
     await switchMode();
+    await openTab(page, "projects");
     await expect(page.locator("#image-history")).toBeVisible();
     await page.locator('[data-history-job="saved-1"]').click();
     await expect(page.locator(".result-seed")).toHaveText("Seed 42");
   }
+  await openTab(page, "projects");
   await page.locator("#history-current").click();
   await expect(page.locator(".result-seed")).toHaveText("Seed 43");
   await setPersistence(page, true);
   await expect(page.locator("#image-history-note")).toContainText("Browser storage enabled");
   await page.reload();
+  await openTab(page, "projects");
   await expect(page.locator(".image-history-card")).toHaveCount(2);
   await page.locator('[data-history-job="saved-1"]').click();
   await expect(page.locator(".result-seed")).toHaveText("Seed 42");
@@ -92,6 +95,7 @@ test("browsing old images while generating keeps cancellation attached to the cu
   await expect(page.locator("#generate")).toBeEnabled();
   await page.locator("#generate").click();
   await expect(page.locator("#generation-state")).toContainText("Generating image");
+  await openTab(page, "projects");
   await page.locator('[data-history-job="live-1"]').click();
   await expect(page.locator(".result-seed")).toHaveText("Seed 42");
   await page.locator("#stop-generation").click();
@@ -130,6 +134,7 @@ test("partial JPEG batches keep every received image, show omissions and never r
   await expect(page.locator(".result-card").nth(2)).toContainText("Image 3");
   await expect(page.locator("#job-status")).toContainText("Completed");
   await selectEditMode(page, "inpaint");
+  await openTab(page, "projects");
   await page.locator('[data-history-job="partial"]').click();
   await expect(page.locator(".raw-variant img")).toHaveCount(2);
   expect(posts).toBe(1);

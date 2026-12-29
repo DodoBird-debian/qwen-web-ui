@@ -9,8 +9,12 @@ export type RibbonTabName =
   | "technicals";
 
 export async function openTab(page: Page, tab: RibbonTabName) {
-  await page.locator(`.office-tab[data-tab="${tab}"]`).click();
-  await expect(page.locator(`#panel-${tab}`)).toHaveClass(/\bactive\b/);
+  const panel = page.locator(`#panel-${tab}`);
+  if (!(await panel.isVisible())) {
+    await page.locator(`.office-tab[data-tab="${tab}"]`).click();
+  }
+  await expect(panel).toHaveClass(/\bactive\b/);
+  await expect(panel).toBeVisible();
 }
 
 export async function selectEditMode(
