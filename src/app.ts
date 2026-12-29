@@ -2,17 +2,11 @@ import { EditPreparationCache } from "./resources/edit-preparation";
 import { GenerationActivity, finishedJob } from "./components/generation-activity";
 import { bindMobileNavigation } from "./components/mobile-navigation";
 import { WorkspaceEmptyState } from "./components/workspace-empty";
-import { bindShortcuts } from "./components/shortcuts";
 import { createTabSubmissionGuard, SUBMISSION_CHANNEL } from "./generation/submission-guard";
 import { estimatePlan } from "./generation/estimates";
 import { bindRegions } from "./components/regions";
 import { regionInstructions } from "./editor/prepare-edit";
-import {
-  expandedPlacement,
-  extendToRatio,
-  type Expansion,
-} from "./editor/outpaint";
-import { compilePrompt, referenceUses, roleInstruction } from "./references/prompt-compiler";
+import { compilePrompt } from "./references/prompt-compiler";
 import { bindMentions } from "./references/mentions";
 import { RunControls } from "./components/run-controls";
 import { SeriesRunner, type CellResult } from "./generation/runner";
@@ -33,7 +27,6 @@ import { describeStorageError } from "./storage/quota";
 import { bindHistory } from "./components/history";
 import { hasReceivedOutput } from './storage/job-summary';
 import { ImageHistory } from "./components/image-history";
-import { openReferencePreparation } from "./components/reference-preparation";
 import { bindConnection } from "./components/connection";
 import { EndpointConnections, MODEL_LABELS, type ModelVariant } from "./api/endpoints";
 import { runtimeProfile, selectProfile, profileDescription, type RuntimeProfile } from './estimates/runtime-profile';
@@ -45,14 +38,17 @@ import "./styles.css";
 import { layout } from "./components/layout";
 import { bindRibbon } from "./components/ribbon";
 import { openPromptPresetsDialog } from "./components/prompt-presets";
+import type { Mode, ReadyRequest, StudioServices, StudioState } from "./app/context";
 import { bindRequestIOController } from "./controllers/request-io-controller";
 import { bindProjectsRibbonController } from "./controllers/projects-ribbon-controller";
 import { bindTechnicalsController } from "./controllers/technicals-controller";
+import { bindReferencesController } from "./controllers/references-controller";
+import { bindEditorController } from "./controllers/editor-controller";
 import { SettingsPanel } from "./components/settings";
-import { renderReferences, renderGuides } from "./components/references";
+import { renderGuides } from "./components/references";
 import { renderEstimates, bindEstimatorControls } from "./components/estimates";
 import { ResultsPanel } from "./components/results";
-import { $, button, node, toast, download, uid } from "./lib/dom";
+import { $, button, node, toast, uid } from "./lib/dom";
 import {
   DEFAULTS,
   DELIVERY_POLICIES,
@@ -66,10 +62,7 @@ import {
 import { exactInteger, json, LosslessNumber } from "./api/json";
 import { RunpodClient } from "./api/runpod";
 import { JobManager, type SavedJob, type ResultImage } from "./api/jobs";
-import {
-  AUTO_FIT_THRESHOLD_BYTES,
-  autoFitReferences,
-} from "./references/auto-fit";
+import { AUTO_FIT_THRESHOLD_BYTES } from "./references/auto-fit";
 import {
   loadReference,
   releaseReference,
@@ -78,20 +71,14 @@ import {
   canvasBlob,
   type Reference,
 } from "./references/images";
-import {
-  insertAtCaret,
-  remapTags,
-  remapEditInstruction,
-  validateTags,
-} from "./references/tokens";
+import { insertAtCaret, validateTags } from "./references/tokens";
 import { defaultProfile, type Profile } from "./estimates/memory";
-import { MaskEditor, type Tool } from "./editor/mask-editor";
+import { MaskEditor } from "./editor/mask-editor";
 import { composite, type PreparedInpaint } from "./editor/inpaint";
 
 $("#app").innerHTML = layout();
 const ribbon = bindRibbon();
 bindMobileNavigation();
-type Mode = "generate" | "edit" | "inpaint";
 interface EditorDraft {
   project: WorkspaceProject;
   run: ReturnType<RunControls["draft"]>;
@@ -129,15 +116,7 @@ function endpointProfile(ignoreSaved = false): Profile {
 function bytesLabel(bytes: number): string {
   return `${(bytes / 1_000_000).toFixed(2)} MB`;
 }
-let ready:
-  | {
-      body: string;
-      bytes: number;
-      input: Input;
-      inpaint?: PreparedInpaint["snapshot"];
-      compileVariant: (value: string) => string;
-    }
-  | undefined;
+let ready: ReadyRequest | undefined;
 const preparationCache = new EditPreparationCache();
 let reusedInpaint: { edit: ReusedInpaint; guides: Blob[] } | undefined;
 const reusedInpaintNotice = node("p", "notice");
@@ -163,7 +142,7 @@ let viewedJob: SavedJob | undefined;
 const imageHistory = new ImageHistory($("#image-history"), viewHistoryJob);
 const emptyState = new WorkspaceEmptyState({
   browse: source => $(source ? "#source-upload" : "#reference-upload").click(),
-  choose: chooseSource,
+  choose: () => chooseSource(),
 });
 const renderRegions = bindRegions($("#region-panel"), editor);
 const submissionGuard = createTabSubmissionGuard();
@@ -234,94 +213,97 @@ async function cancelJob(record: SavedJob, transport?: RunpodClient) {
   }
 }
 
-function expansion(): Expansion | undefined {
-  if (mode !== "inpaint" || !$<HTMLInputElement>("#outpaint-enabled").checked)
-    return;
-  const read = (side: string) =>
-    Number($<HTMLInputElement>("#extend-" + side).value);
-  return {
-    left: read("left"),
-    right: read("right"),
-    top: read("top"),
-    bottom: read("bottom"),
-    seam: read("seam"),
-  };
-}
-function referenceBindings() {
-  const user = references.map((r) => ({
-    id: r.id,
-    alias: r.alias || r.name,
-    role: r.role,
-    name: r.name,
-    url: r.url,
-  }));
-  return mode === "inpaint"
-    ? [
-        {
-          id: `source-${editor.sourceId}`,
-          alias: "Edit source",
-          role: "source",
-          name: "Edit source",
-          url: "",
-        },
-        {
-          id: `guide-${editor.sourceId}`,
-          alias: "Edit guide",
-          role: "guide",
-          name: "Edit guide",
-          url: "",
-        },
-        ...user,
-      ]
-    : user;
-}
-function renderOutpaintPreview() {
-  const e = expansion();
-  if (!e || !editor.loaded) return;
-  const p = expandedPlacement(editor.source.width, editor.source.height, e),
-    c = $<HTMLCanvasElement>("#outpaint-preview");
-  const scale = Math.min(1, 320 / p.canvasWidth, 180 / p.canvasHeight);
-  c.width = Math.max(1, Math.round(p.canvasWidth * scale));
-  c.height = Math.max(1, Math.round(p.canvasHeight * scale));
-  const ctx = c.getContext("2d")!;
-  ctx.fillStyle = "#646b68";
-  ctx.fillRect(0, 0, c.width, c.height);
-  ctx.drawImage(
-    editor.source,
-    p.x * scale,
-    p.y * scale,
-    p.width * scale,
-    p.height * scale,
-  );
-  ctx.strokeStyle = "#1D4ED8";
-  ctx.strokeRect(p.x * scale, p.y * scale, p.width * scale, p.height * scale);
-  $("#outpaint-size").textContent =
-    `Final canvas ${p.canvasWidth} × ${p.canvasHeight}. Worker ${settings.read().width} × ${settings.read().height}; fitted without stretching. ${p.canvasWidth > settings.read().width || p.canvasHeight > settings.read().height ? "Extension detail will be generated at a smaller working scale." : ""}`;
-}
-$("#open-outpaint").addEventListener("click", () => {
-  $<HTMLInputElement>("#outpaint-enabled").checked = true;
-  setMode("inpaint");
-  ribbon.selectTab("edit");
-  ribbon.closeDropdowns();
+const studioState: StudioState = {
+  get mode() { return mode; },
+  set mode(value) { mode = value; },
+  get lastEdit() { return lastEdit; },
+  set lastEdit(value) { lastEdit = value; },
+  get workspaceView() { return workspaceView; },
+  set workspaceView(value) { workspaceView = value; },
+  get references() { return references; },
+  set references(value) { references = value; },
+  get profile() { return profile; },
+  set profile(value) { profile = value; },
+  get profileManual() { return profileManual; },
+  set profileManual(value) { profileManual = value; },
+  get endpoint() { return endpoint; },
+  set endpoint(value) { endpoint = value; },
+  get working() { return working; },
+  set working(value) { working = value; },
+  get submitting() { return submitting; },
+  set submitting(value) { submitting = value; },
+  get autoFitting() { return autoFitting; },
+  set autoFitting(value) { autoFitting = value; },
+  get ready() { return ready; },
+  set ready(value) { ready = value; },
+  get reusedInpaint() { return reusedInpaint; },
+  set reusedInpaint(value) { reusedInpaint = value; },
+  get historyLimit() { return historyLimit; },
+  set historyLimit(value) { historyLimit = value; },
+  get displayedJob() { return displayedJob; },
+  set displayedJob(value) { displayedJob = value; },
+  get viewedJob() { return viewedJob; },
+  set viewedJob(value) { viewedJob = value; },
+  get submittedDraft() { return submittedDraft; },
+  set submittedDraft(value) { submittedDraft = value; },
+};
+
+const studio: StudioServices = {
+  state: studioState,
+  ribbon,
+  connections,
+  modelProfiles,
+  preparationCache,
+  prompt,
+  negative,
+  variants,
+  runControls,
+  settings,
+  editor,
+  results,
+  imageHistory,
+  submissionGuard,
+  manager,
+  activity,
+};
+
+const {
+  expansion,
+  renderOutpaintPreview,
+  loadSource,
+  chooseSource,
+} = bindEditorController({
+  studio,
+  ordered: () => ordered(),
+  rebind: (previous) => rebind(previous),
+  setMode,
+  renderMode,
+  scheduleRefresh,
+  refreshNow: async () => {
+    clearTimeout(refreshTimer);
+    await refresh();
+  },
+  dialog,
+  canGenerateShortcut: () =>
+    !(working || submitting || submissionGuard.pending || seriesBlocked() || acceptedSeriesJob()),
 });
-$("#extend-apply-ratio").addEventListener("click", () => {
-  try {
-    if (!editor.loaded) throw new Error("Load a source first.");
-    const e = extendToRatio(
-      editor.source.width,
-      editor.source.height,
-      Number($<HTMLSelectElement>("#extend-ratio").value),
-      $<HTMLSelectElement>("#extend-anchor").value as
-        | "center"
-        | "start"
-        | "end",
-    );
-    for (const side of ["left", "right", "top", "bottom"] as const)
-      $<HTMLInputElement>("#extend-" + side).value = String(e[side]);
-    scheduleRefresh();
-  } catch (e) {
-    toast(String(e), true);
-  }
+
+const {
+  ordered,
+  rebind,
+  referenceBindings,
+  promptUses,
+  renderRefs,
+  addFiles,
+} = bindReferencesController({
+  studio,
+  expansion,
+  rawInput,
+  setMode,
+  scheduleRefresh,
+  dialog,
+  loadSource,
+  bytesLabel,
 });
 function storageNote() {
   $("#storage-mode-note").textContent = persistenceEnabled()
@@ -486,31 +468,6 @@ document.addEventListener("click", (event) => {
   if ((event.target as HTMLElement).closest("[data-close]"))
     (event.target as HTMLElement).closest("dialog")?.close();
 });
-function ordered() {
-  return mode === "inpaint"
-    ? [
-        { id: `source-${editor.sourceId}` },
-        { id: `guide-${editor.sourceId}` },
-        ...references,
-      ]
-    : references;
-}
-function rebind(previous: { id: string }[]) {
-  const guideInstruction = $<HTMLTextAreaElement>("#inpaint-instruction");
-  const previousUsers = previous.filter(
-    r => !r.id.startsWith("source-") && !r.id.startsWith("guide-"),
-  );
-  guideInstruction.value = remapEditInstruction(guideInstruction.value, previousUsers, references);
-  prompt.value = remapTags(prompt.value, previous, ordered());
-  negative.value = remapTags(negative.value, previous, ordered());
-  variants.value = variants.value.replace(
-    /^([^\n|]*\|)(.*)$/gm,
-    (_, label: string, instruction: string) => label + remapTags(instruction, previous, ordered()),
-  );
-  for (const region of editor.regions)
-    region.instruction = remapEditInstruction(region.instruction, previousUsers, references);
-  renderRegions();
-}
 function setMode(value: Mode) {
   const previous = ordered();
   mode = value;
@@ -650,420 +607,11 @@ function viewHistoryJob(record: SavedJob) {
   $("#results").scrollIntoView({ block: "start" });
 }
 
-function promptUses(index: number) {
-  const bindings = referenceBindings();
-  return referenceUses(prompt.value, bindings, index).length +
-    referenceUses(negative.value, bindings, index).length +
-    (runControls.kind === "variants" ? referenceUses(variants.value, bindings, index).length : 0);
-}
-function renderRefs() {
-  const offset = mode === "inpaint" ? 2 : 0;
-  const totalLoaded = references.length + offset;
-  $("#reference-count").textContent = `${totalLoaded} / 10`;
-  const slots = 10 - totalLoaded;
-  $("#reference-slots").textContent = `${slots} reference slot${slots === 1 ? "" : "s"} available`;
-  const stageSub = document.querySelector("#stage-sub");
-  if (stageSub) {
-    stageSub.textContent = references.length
-      ? `Make room for an idea — start with a prompt, reference one of your ${references.length} loaded image${references.length === 1 ? "" : "s"} below, or choose a direction.`
-      : "Make room for an idea — start with a prompt, bring a reference below, or choose a direction.";
-  }
-  const tagHint = document.querySelector("#prompt-tag-hint");
-  if (tagHint) {
-    const startIdx = offset + 1;
-    const endIdx = offset + Math.max(1, references.length);
-    tagHint.innerHTML =
-      references.length > 1
-        ? `Insert an image tag (<code>&lt;image${startIdx}&gt;</code>–<code>&lt;image${endIdx}&gt;</code>) to reference it. Order is preserved in the API request.`
-        : `Insert an image tag (<code>&lt;image${startIdx}&gt;</code>) to reference it. Order is preserved in the API request.`;
-  }
-  const source = references[0];
-  $("#whole-source").hidden = mode !== "edit" || !source;
-  if (source) {
-    const { width, height } = sourceDimensions(source);
-    $("#match-source").textContent = `Match source · ${width} × ${height}` +
-      (width !== source.width || height !== source.height ? " (adjusted)" : "");
-  }
-  renderReferences($("#references"), references, offset, {
-    insert: (index) => insertAtCaret(prompt, `<image${index + offset + 1}>`),
-    move: (index, delta) => {
-      const target = index + delta;
-      if (
-        index < 0 || index >= references.length ||
-        target < 0 || target >= references.length ||
-        target === index
-      ) return;
-      const previous = [...ordered()];
-      const [moved] = references.splice(index, 1);
-      references.splice(target, 0, moved);
-      rebind(previous);
-      renderRefs();
-      scheduleRefresh();
-    },
-    remove: (index) => {
-      const previous = [...ordered()];
-      releaseReference(references.splice(index, 1)[0]);
-      rebind(previous);
-      renderRefs();
-      scheduleRefresh();
-    },
-    source: (index) => loadSource(references[index].blob, references[index].name),
-    compress: (index) => compressionDialog(index),
-    update: (index, patch) => {
-      Object.assign(references[index], patch);
-      renderRefs();
-      scheduleRefresh();
-    },
-    helper: (index) =>
-      insertAtCaret(
-        prompt,
-        "\n" +
-          roleInstruction(
-            references[index].role || "",
-            `<image${index + offset + 1}>`,
-          ) +
-          "\n",
-      ),
-    uses: index => promptUses(index + offset),
-    find: index => {
-      const bindings = referenceBindings();
-      const areas = runControls.kind === "variants" ? [prompt, negative, variants] : [prompt, negative];
-      for (const area of areas) {
-        const [range] = referenceUses(area.value, bindings, index + offset);
-        if (range) {
-          if (area === variants) {
-            const dlg = $<HTMLDialogElement>("#variants-dialog");
-            if (!dlg.open) dlg.showModal();
-          }
-          area.focus();
-          area.setSelectionRange(range.start, range.end);
-          return;
-        }
-      }
-      toast("This reference is not mentioned in the prompts.");
-    },
-  });
-}
-async function addFiles(files: File[], useAsSource = false) {
-  const loaded: Reference[] = [];
-  const checkSlots = (count: number) => {
-    const reserved = !useAsSource && mode === "inpaint" ? 2 : 0;
-    if (references.length + count + reserved > 10)
-      throw new Error(
-        "At most ten references, including inpaint source and guide.",
-      );
-  };
-  try {
-    checkSlots(files.length);
-    for (const file of files) loaded.push(await loadReference(file, file.name));
-    checkSlots(loaded.length);
-    validateReferences([...references, ...loaded]);
-    if (useAsSource) {
-      const previous = ordered().slice();
-      references.unshift(...loaded);
-      rebind(previous);
-      setMode("edit");
-    } else {
-      references.push(...loaded);
-      renderRefs();
-      scheduleRefresh();
-    }
-  } catch (error) {
-    loaded.forEach(releaseReference);
-    throw error;
-  }
-}
-$<HTMLInputElement>("#reference-upload").addEventListener(
-  "change",
-  async (event) => {
-    const input = event.target as HTMLInputElement;
-    try {
-      await addFiles(Array.from(input.files || []));
-    } catch (error) {
-      toast(String(error), true);
-    } finally {
-      input.value = "";
-    }
-  },
-);
-const dropZone = $("#drop-zone");
-for (const name of ["dragenter", "dragover"])
-  dropZone.addEventListener(name, (event) => {
-    event.preventDefault();
-    dropZone.classList.add("dragging");
-  });
-for (const name of ["dragleave", "drop"])
-  dropZone.addEventListener(name, (event) => {
-    event.preventDefault();
-    dropZone.classList.remove("dragging");
-  });
-dropZone.addEventListener("drop", (event) => {
-  addFiles(Array.from((event as DragEvent).dataTransfer?.files || [])).catch(
-    (error) => toast(String(error), true),
-  );
-});
-document.addEventListener("paste", (event) => {
-  if (document.querySelector("dialog[open]")) return;
-  const files = Array.from(event.clipboardData?.files || []);
-  if (files.length) {
-    event.preventDefault();
-    receiveWorkspaceFiles(files).catch((error) => toast(String(error), true));
-  }
-});
-async function receiveWorkspaceFiles(files: File[]) {
-  if (mode === "inpaint" && !editor.loaded && files.length) {
-    const [source, ...additional] = files;
-    await loadSource(source, source.name);
-    if (additional.length) await addFiles(additional);
-  } else await addFiles(files);
-}
-for (const name of ["dragenter", "dragover"])
-  $("#empty-state").addEventListener(name, event => {
-    event.preventDefault();
-    $("#empty-state").classList.add("dragging");
-  });
-for (const name of ["dragleave", "drop"])
-  $("#empty-state").addEventListener(name, event => {
-    event.preventDefault();
-    $("#empty-state").classList.remove("dragging");
-    if (name !== "drop") return;
-    const files = Array.from((event as DragEvent).dataTransfer?.files || []);
-    if (mode !== "generate" || !files.length) {
-      void receiveWorkspaceFiles(files).catch(error => toast(String(error), true));
-      return;
-    }
-    const body = dialog(files.length === 1 ? files[0].name : `Use ${files.length} dropped images`);
-    const choose = (label: string, asSource: boolean) => button(label, async () => {
-      await addFiles(files, asSource);
-      $<HTMLDialogElement>("#content-dialog").close();
-    });
-    body.append(choose("Use as reference", false), choose("Edit this image", true));
-  });
-
-function compressionDialog(index: number) {
-  openReferencePreparation(
-    references[index],
-    (prepared) => {
-      const current = references.findIndex(
-        (reference) => reference.id === prepared.id,
-      );
-      if (current < 0) throw new Error("Reference was removed.");
-      releaseReference(references[current]);
-      references[current] = {
-        ...prepared,
-        alias: references[current].alias,
-        role: references[current].role,
-      };
-      renderRefs();
-      scheduleRefresh();
-    },
-    dialog,
-  );
-}
-
-async function runAutoFitReferences() {
-  if (autoFitting || !references.length) return;
-  const snapshotRefs = [...references];
-  const helper = $("#reference-budget-helper");
-  const buttons = [
-    $<HTMLButtonElement>("#auto-fit-references"),
-    $<HTMLButtonElement>("#validation-auto-fit"),
-  ];
-  const originalLabels = buttons.map((btn) => btn.textContent || "Auto-fit 10 MB");
-  autoFitting = true;
-  for (const btn of buttons) {
-    btn.disabled = true;
-    btn.textContent = "Auto-fitting references…";
-  }
-  helper.setAttribute("aria-busy", "true");
-  try {
-    const rawBase = rawInput();
-    let guideRefs: Reference[] = [];
-    let instructionPrefix = "";
-    if (mode === "inpaint" && editor.loaded) {
-      try {
-        const padding = Number($<HTMLInputElement>("#crop-padding").value),
-          feather = Number($<HTMLInputElement>("#mask-feather").value);
-        const crop = $<HTMLInputElement>("#crop-mask").checked && !expansion();
-        const value = await preparationCache.get(editor, {
-          width: rawBase.width,
-          height: rawBase.height,
-          crop,
-          padding,
-          feather,
-          expansion: expansion(),
-        });
-        guideRefs = value.references;
-        instructionPrefix = `${$<HTMLTextAreaElement>("#inpaint-instruction").value}\n${regionInstructions(editor, !!expansion())}\nRequested edit: `;
-      } catch {
-        /* Fall back to user references if inpaint guides cannot be prepared. */
-      }
-    }
-    const bindings = referenceBindings();
-    const shared = rawBase.prompt.trim();
-    const comparingPrompts = runControls.kind === "variants";
-    let compiledNegative = rawBase.negative_prompt;
-    if (compiledNegative !== undefined) {
-      try {
-        compiledNegative = compilePrompt(compiledNegative, bindings);
-      } catch {
-        /* Keep raw negative prompt when measuring payload size. */
-      }
-    }
-    const variantPrompts: string[] = [];
-    if (comparingPrompts) {
-      for (const line of variants.value
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean)) {
-        const divider = line.indexOf("|");
-        if (divider < 0) continue;
-        const instruction = line.slice(divider + 1).trim();
-        if (!instruction) continue;
-        const combined =
-          instructionPrefix + (shared ? shared + "\n\n" : "") + instruction;
-        try {
-          variantPrompts.push(compilePrompt(combined, bindings));
-        } catch {
-          variantPrompts.push(combined);
-        }
-      }
-    }
-    let basePrompt: string;
-    if (comparingPrompts) {
-      basePrompt = "Prompt comparison";
-    } else {
-      try {
-        basePrompt = compilePrompt(instructionPrefix + rawBase.prompt, bindings);
-      } catch {
-        basePrompt = rawBase.prompt;
-      }
-    }
-    const encoder = new TextEncoder();
-    const serializeBytes = (input: Input) =>
-      encoder.encode(
-        json({
-          input: {
-            ...input,
-            seed: /^-?\d+$/.test(input.seed)
-              ? new LosslessNumber(BigInt(input.seed).toString())
-              : input.seed,
-          },
-        }),
-      ).length;
-    const measureBytes = (candidateUserRefs: Reference[]) => {
-      const allImages = [...guideRefs, ...candidateUserRefs].map(
-        (r) => r.base64,
-      );
-      if (comparingPrompts && variantPrompts.length) {
-        const seed = rawBase.seed === "-1" ? "0" : rawBase.seed;
-        return Math.max(
-          ...variantPrompts.map((variantPrompt) =>
-            serializeBytes({
-              ...rawBase,
-              prompt: variantPrompt,
-              negative_prompt: compiledNegative,
-              seed,
-              num_images: 1,
-              images: allImages,
-            }),
-          ),
-        );
-      }
-      return serializeBytes({
-        ...rawBase,
-        prompt: basePrompt,
-        negative_prompt: compiledNegative,
-        images: allImages,
-      });
-    };
-    const result = await autoFitReferences(snapshotRefs, {
-      outputResolution: settings.read().output_resolution,
-      targetBytes: MAX_REQUEST_BYTES,
-      measureBytes,
-    });
-    const mutated =
-      references.length !== snapshotRefs.length ||
-      references.some((r, i) => r !== snapshotRefs[i]);
-    if (mutated) {
-      result.references.forEach((candidate, i) => {
-        if (candidate !== snapshotRefs[i]) releaseReference(candidate);
-      });
-      toast("References changed while auto-fitting; no changes were applied.");
-      return;
-    }
-    for (let i = 0; i < references.length; i++) {
-      if (result.references[i] !== references[i]) {
-        const live = references[i];
-        const next = {
-          ...result.references[i],
-          alias: live.alias,
-          role: live.role,
-        };
-        releaseReference(live);
-        references[i] = next;
-      }
-    }
-    renderRefs();
-    scheduleRefresh();
-    if (result.fitted && result.changedCount > 0) {
-      toast(
-        `Auto-fit complete: ${bytesLabel(result.beforeBytes)} → ${bytesLabel(result.afterBytes)} (${result.changedCount} of ${references.length} references updated).`,
-      );
-    } else if (!result.fitted && result.changedCount > 0) {
-      toast(
-        `Reduced payload from ${bytesLabel(result.beforeBytes)} to ${bytesLabel(result.afterBytes)} (${result.changedCount} updated), but request still exceeds 10 MB.`,
-        true,
-      );
-    } else {
-      toast(
-        result.fitted
-          ? "Request is already within 10 MB."
-          : "Could not reduce references further; remove a reference or shorten the prompt.",
-        !result.fitted,
-      );
-    }
-  } catch (error) {
-    toast(error instanceof Error ? error.message : String(error), true);
-  } finally {
-    autoFitting = false;
-    buttons.forEach((btn, i) => {
-      btn.disabled = false;
-      btn.textContent = originalLabels[i];
-    });
-    helper.removeAttribute("aria-busy");
-    scheduleRefresh();
-  }
-}
-$("#auto-fit-references").addEventListener("click", () => {
-  void runAutoFitReferences();
-});
-$("#validation-auto-fit").addEventListener("click", () => {
-  void runAutoFitReferences();
-});
-
 function rawInput(): Input {
   const input: Input = { ...settings.read(), prompt: prompt.value, images: [] };
   if (input.true_cfg_scale > 1) input.negative_prompt = negative.value;
   return input;
 }
-function sourceDimensions(source: Reference) {
-  const scale = Math.min(1, 4096 / source.width, 4096 / source.height,
-    Math.sqrt(4_500_000 / (source.width * source.height)));
-  const snap = (size: number) => Math.max(256, Math.round(size * scale / 32) * 32);
-  let width = snap(source.width), height = snap(source.height);
-  if (width * height > 4_500_000) {
-    if (width >= height) width = Math.floor(4_500_000 / height / 32) * 32;
-    else height = Math.floor(4_500_000 / width / 32) * 32;
-  }
-  return { width, height };
-}
-$("#match-source").addEventListener("click", () => {
-  const source = references[0];
-  if (mode !== "edit" || !source) return;
-  settings.write({ ...rawInput(), ...sourceDimensions(source) });
-  scheduleRefresh();
-});
 function setReusedInpaint(edit?: ReusedInpaint) {
   reusedInpaint = edit && references.length >= 2
     ? { edit, guides: [references[0].blob, references[1].blob] }
@@ -1354,31 +902,6 @@ $("#prompt-presets-open").addEventListener("click", () =>
     onEnableTransparent: () => settings.setTransparent(true),
   }),
 );
-for (const id of [
-  "crop-mask",
-  "crop-padding",
-  "mask-feather",
-  "inpaint-instruction",
-  "outpaint-enabled",
-  "extend-left",
-  "extend-right",
-  "extend-top",
-  "extend-bottom",
-  "extend-seam",
-])
-  $("#" + id).addEventListener("input", () => {
-    if (
-      id === "outpaint-enabled" &&
-      $<HTMLInputElement>("#outpaint-enabled").checked &&
-      mode !== "inpaint"
-    ) {
-      ribbon.selectTab("edit");
-      setMode("inpaint");
-      return;
-    }
-    renderMode();
-    scheduleRefresh();
-  });
 for (const element of document.querySelectorAll<HTMLElement>("[data-example]"))
   element.addEventListener("click", () => {
     prompt.value = element.dataset.example!;
@@ -1389,139 +912,6 @@ for (const element of document.querySelectorAll<HTMLElement>("[data-example]"))
     prompt.focus();
   });
 $("#reset-settings").addEventListener("click", () => settings.reset());
-
-function selectTool(tool: Tool) {
-  if (editor.drawing) return;
-  editor.tool = tool;
-  document
-    .querySelectorAll<HTMLElement>("[data-tool]")
-    .forEach((item) => {
-      const active = item.dataset.tool === tool;
-      item.classList.toggle("active", active);
-      item.setAttribute("aria-pressed", String(active));
-    });
-  editor.updateCursor();
-}
-for (const element of document.querySelectorAll<HTMLElement>("[data-tool]"))
-  element.addEventListener("click", () => selectTool(element.dataset.tool as Tool));
-$<HTMLInputElement>("#brush-size").addEventListener("input", (event) => {
-  editor.brushSize = Number((event.target as HTMLInputElement).value);
-  $("#brush-output").textContent = String(editor.brushSize);
-  editor.updateCursor();
-});
-$("#canvas-viewport").addEventListener("editorzoom", event => {
-  const select = $<HTMLSelectElement>("#canvas-zoom");
-  select.querySelector("[data-custom-zoom]")?.remove();
-  const value = String((event as CustomEvent<number>).detail);
-  if (![...select.options].some(option => option.value === value)) {
-    const option = node("option", "", `${Math.round(Number(value) * 100)}%`);
-    option.value = value;
-    option.dataset.customZoom = "true";
-    select.append(option);
-  }
-  select.value = value;
-});
-$<HTMLSelectElement>("#canvas-zoom").addEventListener("change", (event) =>
-  editor.setZoom(Number((event.target as HTMLSelectElement).value)),
-);
-for (const action of ["undo", "redo", "clear", "invert"] as const)
-  $(`#mask-${action}`).addEventListener("click", () => editor[action]());
-bindShortcuts({
-  editor,
-  selectTool,
-  selectMode: index => {
-    const selectors = ['[data-mode="generate"]', '[data-mode="edit"]', '[data-mode="inpaint"]', '#open-outpaint'];
-    $(selectors[index]).click();
-  },
-  resizeBrush: delta => {
-    const size = $<HTMLInputElement>("#brush-size");
-    size.value = String(Math.max(2, Math.min(500, editor.brushSize + delta)));
-    size.dispatchEvent(new Event("input", { bubbles: true }));
-  },
-  generate: async () => {
-    if (working || submitting || submissionGuard.pending || seriesBlocked() || acceptedSeriesJob()) return;
-    // Commit region instruction change handlers before compiling the request.
-    (document.activeElement as HTMLElement | null)?.blur();
-    clearTimeout(refreshTimer);
-    await refresh();
-    $<HTMLButtonElement>("#generate").click();
-  },
-});
-async function loadSource(blob: Blob, name = "Source", paintOnly = false) {
-  const selection = editor.beginSourceLoad();
-  const reference = await loadReference(blob, name);
-  try {
-    const previous = ordered();
-    if (!await editor.load(reference.blob, undefined, selection)) return;
-    if (paintOnly) $<HTMLInputElement>("#outpaint-enabled").checked = false;
-    $<HTMLSelectElement>("#canvas-zoom").value = "1";
-    rebind(previous);
-    setMode("inpaint");
-  } finally {
-    releaseReference(reference);
-  }
-}
-async function chooseSource() {
-  const body = dialog("Choose an edit source");
-  const grid = node("div", "source-picker");
-  body.append(grid);
-  const urls: string[] = [];
-  const entries = [
-    ...references.map(ref => ({ blob: ref.blob, name: ref.alias || ref.name })),
-    ...await imageHistory.sources(),
-  ];
-  if (!grid.isConnected || !$("#content-dialog").hasAttribute("open")) return;
-  for (const entry of entries) {
-    const pick = button(entry.name, async () => {
-      await loadSource(entry.blob, entry.name);
-      $<HTMLDialogElement>("#content-dialog").close();
-    });
-    const image = node("img");
-    image.alt = "";
-    image.loading = "lazy";
-    image.src = URL.createObjectURL(entry.blob);
-    urls.push(image.src);
-    pick.prepend(image);
-    grid.append(pick);
-  }
-  grid.before(node("p", "subtle", "References and recent results"));
-  $<HTMLDialogElement>("#content-dialog").addEventListener("close", () => {
-    urls.forEach(url => URL.revokeObjectURL(url));
-  }, { once: true });
-}
-$<HTMLInputElement>("#source-upload").addEventListener(
-  "change",
-  async (event) => {
-    const input = event.target as HTMLInputElement;
-    try {
-      if (input.files?.[0]) await loadSource(input.files[0]);
-    } catch (error) {
-      toast(String(error), true);
-    } finally {
-      input.value = "";
-    }
-  },
-);
-$<HTMLInputElement>("#mask-upload").addEventListener(
-  "change",
-  async (event) => {
-    const input = event.target as HTMLInputElement;
-    try {
-      if (input.files?.[0]) await editor.importMask(input.files[0]);
-    } catch (error) {
-      toast(String(error), true);
-    } finally {
-      input.value = "";
-    }
-  },
-);
-$("#mask-export").addEventListener("click", () => {
-  if (editor.loaded)
-    editor
-      .exportMask()
-      .then((blob) => download(blob, "edit-mask.png"))
-      .catch((error) => toast(String(error), true));
-});
 
 function client() {
   return connections.client();
