@@ -23,8 +23,6 @@ import { discardSeries, openSeries, recoveredJob, restoreSeriesJobMetadata, save
 import { hasKnownRequest } from './api/request-metadata';
 import {
   getJob,
-  jobSummaries,
-  list,
   markJobStorageError,
   put,
   trimHistory,
@@ -41,13 +39,15 @@ import { EndpointConnections, MODEL_LABELS, type ModelVariant } from "./api/endp
 import { runtimeProfile, selectProfile, profileDescription, type RuntimeProfile } from './estimates/runtime-profile';
 import { bindGPUConfig, syncGPUInputs } from "./components/gpu-config";
 import { loadProfile, saveProfile } from "./storage/db";
-import { bindProjects, type Project, type ReusedInpaint, type WorkspaceProject } from "./components/projects";
+import { bindProjects, type ReusedInpaint, type WorkspaceProject } from "./components/projects";
 import { bindDraftRecovery } from "./components/draft-recovery";
 import "./styles.css";
 import { layout } from "./components/layout";
 import { bindRibbon } from "./components/ribbon";
 import { openPromptPresetsDialog } from "./components/prompt-presets";
-import { PROMPT_PRESETS } from "./data/prompt-presets";
+import { bindRequestIOController } from "./controllers/request-io-controller";
+import { bindProjectsRibbonController } from "./controllers/projects-ribbon-controller";
+import { bindTechnicalsController } from "./controllers/technicals-controller";
 import { SettingsPanel } from "./components/settings";
 import { renderReferences, renderGuides } from "./components/references";
 import { renderEstimates, bindEstimatorControls } from "./components/estimates";
@@ -63,7 +63,7 @@ import {
   nextSeed,
   type Input,
 } from "./api/contract";
-import { exactInteger, json, parseJson, LosslessNumber } from "./api/json";
+import { exactInteger, json, LosslessNumber } from "./api/json";
 import { RunpodClient } from "./api/runpod";
 import { JobManager, type SavedJob, type ResultImage } from "./api/jobs";
 import {
@@ -2084,93 +2084,12 @@ async function reuse(record: SavedJob, seed?: string) {
   );
   toast("Request settings and references restored.");
 }
-$("#import-request").addEventListener("click", () =>
-  $<HTMLInputElement>("#json-upload").click(),
-);
-$<HTMLInputElement>("#json-upload").addEventListener(
-  "change",
-  async (event) => {
-    const fileInput = event.target as HTMLInputElement;
-    try {
-      const file = fileInput.files?.[0];
-      if (!file) return;
-      if (file.size > MAX_REQUEST_BYTES)
-        throw new Error("Imported JSON exceeds 10 MB.");
-      const parsed = parseJson(await file.text());
-      await replaceInput(normalizeInput(parsed.input ?? parsed));
-      toast("Request imported.");
-    } catch (error) {
-      toast(String(error), true);
-    } finally {
-      fileInput.value = "";
-    }
-  },
-);
-$("#export-request").addEventListener("click", async () => {
-  await refresh();
-  if (!ready) {
-    toast("Complete a valid request before exporting.", true);
-    return;
-  }
-  const plan = submissionPlan(ready.input, ready.compileVariant);
-  const save = (body: string, filename: string) =>
-    download(new Blob([body], { type: "application/json" }), filename);
-  if (!plan || plan.requests.length === 1) {
-    save(plan ? plan.requests[0].prepared.body : ready.body, "qwen-request.json");
-    return;
-  }
-  const body = dialog("Export a planned request");
-  if (ready.input.seed === "-1") body.append(node("p", "notice",
-    `Starting seed for this export: ${plan.baseSeed}. Generate will choose a new random starting seed.`));
-  for (const [index, request] of plan.requests.entries()) {
-    body.append(button(`Download request ${index + 1} · ${request.cells.length} images`,
-      () => save(request.prepared.body, `qwen-request-${index + 1}.json`)));
-  }
-});
-$("#request-preview").addEventListener("click", async () => {
-  await refresh();
-  if (!ready) {
-    toast("Complete a valid request to preview it.", true);
-    return;
-  }
-  const request = ready;
-  const random = request.input.seed === "-1";
-  const plan = submissionPlan(random ? { ...request.input, seed: "0" } : request.input, request.compileVariant);
-  const body = dialog("API request preview");
-  const notice = node("p", "notice");
-  const text = node("pre", "json-preview");
-  const render = (index: number) => {
-    const planned = plan?.requests[index];
-    const input = planned
-      ? { ...planned.cells[0].input, num_images: planned.cells.length }
-      : request.input;
-    const bytes = planned?.bytes ?? request.bytes;
-    notice.textContent = plan && random
-      ? "Example body. Random starting seeds resolve at submission."
-      : `Submitted body: ${bytes.toLocaleString()} bytes. Base64 is abbreviated here.`;
-    text.textContent = json({
-      input: {
-        ...input,
-        seed: new LosslessNumber(input.seed),
-        images: input.images.map((value, i) =>
-          `[image${i + 1}: ${value.length.toLocaleString()} base64 characters]`),
-      },
-    }, true);
-  };
-  if (plan) {
-    const label = node("label", "field", `${plan.cells.length} images across ${plan.requests.length} requests`);
-    const select = node("select");
-    plan.requests.forEach(({ cells }, index) => {
-      const option = node("option", "", `Request ${index + 1} · ${cells.length} image${cells.length === 1 ? "" : "s"}`);
-      option.value = String(index);
-      select.append(option);
-    });
-    select.addEventListener("change", () => render(Number(select.value)));
-    label.append(select);
-    body.append(label);
-  }
-  render(0);
-  body.append(notice, text);
+bindRequestIOController({
+  refresh,
+  getReady: () => ready,
+  submissionPlan,
+  replaceInput,
+  dialog,
 });
 
 function editorOptions() {
@@ -2342,358 +2261,40 @@ async function restorePendingSubmission() {
   showJob(manager.current);
 }
 
-function syncTechnicalsBar() {
-  const turboId = connections.saved.turbo.endpoint || connections.presets.turbo.endpointId;
-  const baseId = connections.saved.base.endpoint || connections.presets.base.endpointId;
-  const turboBtn = document.querySelector<HTMLButtonElement>('[data-model-switch="turbo"]');
-  const baseBtn = document.querySelector<HTMLButtonElement>('[data-model-switch="base"]');
-  if (turboBtn) {
-    turboBtn.textContent = turboId ? `Turbo (${turboId})` : "Turbo";
-    turboBtn.classList.toggle("active", connections.model === "turbo");
-    turboBtn.setAttribute("aria-pressed", String(connections.model === "turbo"));
-  }
-  if (baseBtn) {
-    baseBtn.textContent = baseId ? `Base (${baseId})` : "Base";
-    baseBtn.classList.toggle("active", connections.model === "base");
-    baseBtn.setAttribute("aria-pressed", String(connections.model === "base"));
-  }
-  const modelName = document.querySelector("#connection-model-name");
-  if (modelName) modelName.textContent = MODEL_LABELS[connections.model];
-  const connLabel = document.querySelector<HTMLElement>("#connection-label");
-  if (connLabel) {
-    connLabel.textContent = hasConnection() ? endpoint : "Connect RunPod";
-    connLabel.title = MODEL_LABELS[connections.model];
-  }
-  const dot = document.querySelector("#connection-dot");
-  if (dot) dot.classList.toggle("connected", hasConnection());
-}
-
-function populatePresetsDropdown() {
-  const menu = document.querySelector<HTMLElement>("#presets-dropdown-menu");
-  if (!menu) return;
-  menu.replaceChildren();
-  const featured = PROMPT_PRESETS.slice(0, 5);
-  for (const preset of featured) {
-    const item = node("button", "dropdown-item");
-    item.type = "button";
-    item.setAttribute("role", "menuitem");
-    const title = node("span", "", preset.title);
-    const badge = node("span", "kbd", preset.transparent ? "RGBA" : preset.category);
-    item.append(title, badge);
-    item.addEventListener("click", () => {
-      prompt.value = preset.prompt;
-      if (preset.transparent) settings.setTransparent(true);
-      ribbon.closeDropdowns();
-      scheduleRefresh();
-      prompt.focus();
-    });
-    menu.append(item);
-  }
-  menu.append(node("div", "dropdown-divider"));
-  const browseAll = node("button", "dropdown-item");
-  browseAll.type = "button";
-  browseAll.setAttribute("role", "menuitem");
-  browseAll.append(node("span", "", "Browse all 24 presets…"), node("span", "kbd", "↗"));
-  browseAll.addEventListener("click", () => {
-    ribbon.closeDropdowns();
-    $("#prompt-presets-open").click();
-  });
-  menu.append(browseAll);
-}
-
-async function refreshProjectsDropdown() {
-  const menu = document.querySelector<HTMLElement>("#projects-dropdown-menu");
-  const label = document.querySelector<HTMLElement>("#projects-dropdown-label");
-  const badge = document.querySelector<HTMLElement>("#projects-tab-badge");
-  if (!menu) return;
-  try {
-    const [projects, jobs] = await Promise.all([
-      list<Project>("projects"),
-      jobSummaries(),
-    ]);
-    const totalSaved = projects.length + seriesRecords.length;
-    if (label) label.textContent = `Saved projects / series (${totalSaved})`;
-    if (badge) badge.textContent = String(totalSaved);
-    const historyBtn = document.querySelector<HTMLButtonElement>("#history-open");
-    if (historyBtn) historyBtn.textContent = jobs.length ? `↶ Job history (${jobs.length})` : "↶ Job history";
-
-    menu.replaceChildren();
-    if (projects.length) {
-      menu.append(node("div", "dropdown-section-label", "Projects"));
-      for (const project of projects.slice(0, 6)) {
-        const item = node("button", "dropdown-item");
-        item.type = "button";
-        item.setAttribute("role", "menuitem");
-        item.append(
-          node("span", "", project.title || "Untitled project"),
-          node("span", "kbd", project.mode),
-        );
-        item.addEventListener("click", () => {
-          ribbon.closeDropdowns();
-          void restoreProject(project).catch((error) =>
-            toast(error instanceof Error ? error.message : String(error), true),
-          );
-        });
-        menu.append(item);
-      }
-    }
-    if (seriesRecords.length) {
-      menu.append(node("div", "dropdown-section-label", "Saved series"));
-      for (const s of seriesRecords.slice(0, 4)) {
-        const item = node("button", "dropdown-item");
-        item.type = "button";
-        item.setAttribute("role", "menuitem");
-        const done = Object.values(s.value.cells).filter((c) => c.status === "completed").length;
-        const total = Object.keys(s.value.cells).length;
-        item.append(
-          node("span", "", s.value.title || s.value.id),
-          node("span", "kbd", `${done}/${total}`),
-        );
-        item.addEventListener("click", () => {
-          ribbon.closeDropdowns();
-          void reopenSeries(s.value.id);
-        });
-        menu.append(item);
-      }
-    }
-    if (!projects.length && !seriesRecords.length) {
-      menu.append(node("div", "dropdown-section-label", "No saved projects yet"));
-    }
-    menu.append(node("div", "dropdown-divider"));
-    const manage = node("button", "dropdown-item");
-    manage.type = "button";
-    manage.setAttribute("role", "menuitem");
-    manage.append(node("span", "", "Manage saved projects…"), node("span", "kbd", "▤"));
-    manage.addEventListener("click", () => {
-      ribbon.closeDropdowns();
-      $("#project-open").click();
-    });
-    menu.append(manage);
-  } catch {
-    /* Optional storage listing. */
-  }
-}
-
-document.querySelector("#projects-dropdown-trigger")?.addEventListener("click", () => {
-  void refreshProjectsDropdown();
-});
-
-document.querySelector("#ribbon-image-history")?.addEventListener("click", () => {
-  const historySection = $("#image-history");
-  if (imageHistory.hasImages) {
-    historySection.hidden = !historySection.hidden;
-  } else {
-    $("#history-open").click();
-  }
-});
-
-document.querySelector("#browse-images-btn")?.addEventListener("click", () => {
-  const viewResultsBtn = $<HTMLButtonElement>("#view-results");
-  if (!viewResultsBtn.disabled) {
-    viewResultsBtn.click();
-  } else {
-    $("#history-open").click();
-  }
-});
-
-document.querySelector("#shortcuts-open")?.addEventListener("click", () => {
-  const body = dialog("Keyboard shortcuts");
-  const listEl = node("div", "ribbon-col");
-  listEl.style.gap = "8px";
-  const shortcuts: [string, string][] = [
-    ["Ctrl / Cmd + Enter", "Generate image / run current plan"],
-    ["Alt + 1", "Create mode (Image Generation tab)"],
-    ["Alt + 2", "Edit: Whole image"],
-    ["Alt + 3", "Edit: Paint an area (Inpaint, Edit & Mask tab)"],
-    ["Alt + 4", "Edit: Extend edges (Outpaint, Edit & Mask tab)"],
-    ["B / E / R / O / H", "Brush, Erase, Rectangle, Ellipse, Pan (canvas focused)"],
-    ["[ / ]", "Decrease / increase brush size"],
-    ["Hold Space + drag", "Temporary pan on canvas"],
-    ["Ctrl / Cmd + Z", "Undo mask stroke"],
-    ["Ctrl / Cmd + Shift + Z", "Redo mask stroke"],
-    ["Ctrl / Cmd + Wheel", "Zoom canvas around pointer"],
-  ];
-  for (const [key, desc] of shortcuts) {
-    const row = node("div", "history-item");
-    row.append(node("strong", "mono", key), node("span", "subtle", desc));
-    listEl.append(row);
-  }
-  body.append(listEl);
-});
-
-function openConnectionDialogFor(targetEndpoint?: string, targetModel?: ModelVariant) {
-  refreshConnection(targetEndpoint, targetModel);
-  const connDialog = $<HTMLDialogElement>("#connection-dialog");
-  if (!connDialog.open) connDialog.showModal();
-}
-
-function connectTechnicalsEndpoint(
-  model: ModelVariant,
-  targetEndpoint: string,
-  key: string,
-  options?: {
-    openDialogOnError?: boolean;
-    fallbackToast?: string;
-    silentOnError?: boolean;
+const { syncTechnicalsBar } = bindTechnicalsController({
+  connections,
+  settings,
+  runControls,
+  getEndpoint: () => endpoint,
+  setEndpoint: (value) => {
+    endpoint = value;
   },
-): boolean {
-  try {
-    if (endpoint && profileManual) saveProfile(endpoint, profile);
-    connections.connect(model, targetEndpoint, key);
-    endpoint = connections.current.endpoint;
-    profile = endpointProfile();
-    settings.setTurbo(model === "turbo");
-    runControls.setTurbo(model === "turbo");
-    $<HTMLInputElement>("#tech-api-key").value = "";
-    try {
-      if (persistenceEnabled()) connections.persist();
-    } catch {
-      /* Optional persistence. */
-    }
-    refreshConnection();
-    syncTechnicalsBar();
-    scheduleRefresh();
-    return true;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (options?.openDialogOnError) {
-      openConnectionDialogFor(targetEndpoint, model);
-      toast(options.fallbackToast || message);
-    } else if (!options?.silentOnError) {
-      toast(message, true);
-    }
-    return false;
-  }
-}
+  getProfile: () => profile,
+  setProfile: (value) => {
+    profile = value;
+  },
+  isProfileManual: () => profileManual,
+  endpointProfile,
+  hasConnection,
+  client,
+  refreshConnection,
+  scheduleRefresh,
+  dialog,
+  resume,
+});
 
-for (const switchBtn of document.querySelectorAll<HTMLButtonElement>("[data-model-switch]")) {
-  switchBtn.addEventListener("click", () => {
-    const model = switchBtn.dataset.modelSwitch as ModelVariant;
-    const saved = connections.saved[model];
-    const targetEndpoint = saved.endpoint || connections.presets[model].endpointId;
-    if (!targetEndpoint) {
-      openConnectionDialogFor(undefined, model);
-      return;
-    }
-    if (
-      connectTechnicalsEndpoint(model, targetEndpoint, saved.key, {
-        openDialogOnError: true,
-        fallbackToast: `Enter a RunPod API key to connect to ${MODEL_LABELS[model]}.`,
-      })
-    ) {
-      toast(`Switched to ${MODEL_LABELS[model]}.`);
-    }
+const { populatePresetsDropdown, refreshProjectsDropdown } =
+  bindProjectsRibbonController({
+    prompt,
+    settings,
+    ribbon,
+    imageHistory,
+    getSeriesRecords: () => seriesRecords,
+    restoreProject,
+    reopenSeries,
+    scheduleRefresh,
+    dialog,
   });
-}
-
-document.querySelector("#tech-health-btn")?.addEventListener("click", async () => {
-  if (!hasConnection()) {
-    $("#connection-open").click();
-    return;
-  }
-  try {
-    const health = await client().health();
-    const body = dialog("Endpoint health");
-    body.append(node("pre", "health-result", json(health, true)));
-  } catch (error) {
-    toast(String(error), true);
-  }
-});
-
-document.querySelector("#tech-connect-btn")?.addEventListener("click", () => {
-  const keyInput = $<HTMLInputElement>("#tech-api-key");
-  const enteredKey = keyInput.value.trim();
-  if (!enteredKey) {
-    $("#connection-open").click();
-    return;
-  }
-  const model = connections.model;
-  const targetEndpoint = endpoint || connections.presets[model].endpointId;
-  if (!targetEndpoint) {
-    openConnectionDialogFor(undefined, model);
-    return;
-  }
-  if (connectTechnicalsEndpoint(model, targetEndpoint, enteredKey)) {
-    toast("API key saved in this tab's memory.");
-  }
-});
-
-document.querySelector("#tech-endpoint-default")?.addEventListener("click", () => {
-  const model = connections.model;
-  const defaultEp = connections.presets[model].endpointId;
-  if (!defaultEp) {
-    toast("No server default endpoint configured for this model.", true);
-    return;
-  }
-  if (
-    connectTechnicalsEndpoint(model, defaultEp, "", {
-      openDialogOnError: true,
-      fallbackToast: "Enter a RunPod API key to connect to the default endpoint.",
-    })
-  ) {
-    toast("Restored endpoint default.");
-  }
-});
-
-document.querySelector("#tech-model-defaults")?.addEventListener("click", () => {
-  const model = connections.model;
-  const defaultEp = connections.presets[model].endpointId;
-  settings.reset();
-  if (defaultEp) {
-    const ok = connectTechnicalsEndpoint(model, defaultEp, "", {
-      silentOnError: true,
-    });
-    if (ok) {
-      toast("Restored model defaults.");
-    } else {
-      toast("Restored model settings. Enter a RunPod API key to connect to the default endpoint.");
-    }
-  } else {
-    toast("Restored model defaults.");
-  }
-});
-
-document.querySelector("#tech-check-job")?.addEventListener("click", async () => {
-  const idInput = $<HTMLInputElement>("#tech-resume-id");
-  const jobId = idInput.value.trim();
-  if (!jobId) {
-    const reconcile = document.querySelector<HTMLButtonElement>("#series-reconcile");
-    if (reconcile && !reconcile.hidden && !reconcile.disabled) reconcile.click();
-    else toast("Enter a RunPod job ID to check.", true);
-    return;
-  }
-  if (!/^[A-Za-z0-9_-]+$/.test(jobId)) {
-    toast("Enter a valid RunPod job ID (letters, numbers, hyphens, and underscores only).", true);
-    return;
-  }
-  if (!hasConnection()) {
-    $("#connection-open").click();
-    return;
-  }
-  const recordId = `${endpoint}:${jobId}`;
-  const record: SavedJob = {
-    id: recordId,
-    runpodId: jobId,
-    endpoint,
-    created: Date.now(),
-    status: "IN_QUEUE",
-    input: { ...DEFAULTS },
-    metadataKnown: false,
-  };
-  await resume(record);
-});
-
-document.querySelector("#tech-retry-failed")?.addEventListener("click", () => {
-  const retryBtn = document.querySelector<HTMLButtonElement>("#series-retry");
-  if (retryBtn && !retryBtn.hidden && !retryBtn.disabled) retryBtn.click();
-  else toast("No failed series images to retry.");
-});
-
-document.querySelector("#tech-continue-missing")?.addEventListener("click", () => {
-  const contBtn = document.querySelector<HTMLButtonElement>("#series-continue");
-  if (contBtn && !contBtn.hidden && !contBtn.disabled) contBtn.click();
-  else toast("No missing series images to continue.");
-});
 
 async function initialize() {
   try {
