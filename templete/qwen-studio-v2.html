@@ -1,0 +1,1765 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Qwen / Image Studio 2.1 — Editorial Ribbon Workstation</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      /* Black & White Editorial Palette + Blue Shades Only When Needed */
+      --bg-page: #F6F6F6;
+      --bg-surface: #FFFFFF;
+      --bg-subtle: #F0F0F0;
+      --bg-hover: #EAEAEA;
+
+      --ink-primary: #111111;
+      --ink-secondary: #4A4A4A;
+      --ink-muted: #767676;
+
+      --border-light: #E4E4E4;
+      --border-strong: #CCCCCC;
+      --border-ink: #111111;
+
+      /* Blue accents — used strictly when needed */
+      --blue-600: #1D4ED8;
+      --blue-500: #2563EB;
+      --blue-400: #3B82F6;
+      --blue-100: #DBEAFE;
+      --blue-50: #EFF6FF;
+
+      --font-serif: "Cormorant Garamond", Georgia, serif;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+      --radius-sm: 4px;
+      --radius-md: 6px;
+      --radius-lg: 8px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-page);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.4;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Custom subtle monochrome scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #CCCCCC; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #999999; }
+
+    /* ============================================================
+       MAIN VERTICAL SHELL (Top Ribbon + Compact Stage + Generous Bottom Deck)
+       ============================================================ */
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* 1. TOP TITLE & MS OFFICE MAIN TAB BAR */
+    .top-chrome {
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-light);
+      flex-shrink: 0;
+      z-index: 30;
+    }
+
+    .title-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 40px;
+      padding: 0 20px;
+      border-bottom: 1px solid var(--border-light);
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      text-decoration: none;
+      color: var(--ink-primary);
+    }
+
+    .brand-mark {
+      width: 18px;
+      height: 18px;
+      border: 1.5px solid var(--ink-primary);
+      display: grid;
+      place-items: center;
+      font-size: 10px;
+      font-weight: 700;
+      transform: translateY(1px);
+    }
+
+    .brand-name {
+      font-family: var(--font-serif);
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-ver {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      border: 1px solid var(--border-light);
+      padding: 1px 6px;
+      border-radius: var(--radius-sm);
+    }
+
+    /* MS Office Main Tabs */
+    .office-tabs {
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      height: 40px;
+      margin-left: 16px;
+    }
+
+    .office-tab {
+      position: relative;
+      height: 34px;
+      padding: 0 16px;
+      background: transparent;
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: var(--radius-md) var(--radius-md) 0 0;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      transition: background 0.12s, color 0.12s;
+    }
+
+    .office-tab:hover {
+      background: var(--bg-subtle);
+      color: var(--ink-primary);
+    }
+
+    .office-tab.active {
+      background: var(--bg-surface);
+      color: var(--blue-600);
+      font-weight: 600;
+      border-color: var(--border-light);
+      border-bottom: 2px solid var(--bg-surface);
+      margin-bottom: -1px;
+    }
+
+    .office-tab.active::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: var(--blue-600);
+      border-radius: 2px 2px 0 0;
+    }
+
+    .tab-badge {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: var(--bg-subtle);
+      color: var(--ink-secondary);
+    }
+
+    .office-tab.active .tab-badge {
+      background: var(--blue-50);
+      color: var(--blue-600);
+    }
+
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .status-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+      padding: 3px 10px;
+      border: 1px solid var(--border-light);
+      border-radius: var(--radius-sm);
+      background: var(--bg-page);
+    }
+
+    .dot-live {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--blue-500);
+    }
+
+    .model-pill {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+
+    .model-pill:hover {
+      border-color: var(--blue-500);
+      color: var(--blue-600);
+    }
+
+    /* 2. MS OFFICE RIBBON BODY (Allocated Generous Height for Options) */
+    .ribbon-deck {
+      background: var(--bg-surface);
+      padding: 10px 20px 12px;
+      min-height: 124px;
+      display: flex;
+      align-items: stretch;
+    }
+
+    .ribbon-panel {
+      display: none;
+      width: 100%;
+      align-items: stretch;
+      gap: 0;
+      overflow-x: auto;
+    }
+
+    .ribbon-panel.active {
+      display: flex;
+    }
+
+    .ribbon-group {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 0 16px;
+      border-right: 1px solid var(--border-light);
+      flex-shrink: 0;
+    }
+
+    .ribbon-group:first-child { padding-left: 0; }
+    .ribbon-group:last-child { border-right: none; padding-right: 0; }
+
+    .ribbon-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+    }
+
+    .ribbon-col {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .ribbon-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ribbon-group-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+      text-align: center;
+      margin-top: 8px;
+      padding-top: 4px;
+      border-top: 1px solid #F2F2F2;
+    }
+
+    /* Reusable Crisp Form Controls */
+    .field-label {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+
+    .btn {
+      height: 30px;
+      padding: 0 11px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: all 0.12s;
+    }
+
+    .btn:hover {
+      background: var(--bg-subtle);
+      border-color: var(--ink-primary);
+    }
+
+    .btn.active {
+      background: var(--blue-50);
+      border-color: var(--blue-500);
+      color: var(--blue-600);
+      font-weight: 600;
+    }
+
+    .btn-primary {
+      background: var(--blue-600);
+      border-color: var(--blue-600);
+      color: #FFFFFF;
+      font-weight: 600;
+    }
+
+    .btn-primary:hover {
+      background: var(--blue-500);
+      border-color: var(--blue-500);
+      color: #FFFFFF;
+    }
+
+    .btn-sm {
+      height: 26px;
+      padding: 0 9px;
+      font-size: 11.5px;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      background: var(--bg-surface);
+    }
+
+    .seg-btn {
+      height: 28px;
+      padding: 0 10px;
+      border: none;
+      border-right: 1px solid var(--border-light);
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.12s, color 0.12s;
+    }
+
+    .seg-btn:last-child { border-right: none; }
+    .seg-btn:hover { background: var(--bg-subtle); color: var(--ink-primary); }
+    .seg-btn.active {
+      background: var(--blue-600);
+      color: #FFFFFF;
+      font-weight: 600;
+    }
+
+    .kbd {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      opacity: 0.7;
+    }
+
+    .select, .input-num {
+      height: 28px;
+      padding: 0 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      outline: none;
+    }
+
+    .input-num {
+      width: 66px;
+      font-family: var(--font-mono);
+      text-align: right;
+    }
+
+    .select:focus, .input-num:focus {
+      border-color: var(--blue-500);
+      box-shadow: 0 0 0 2px var(--blue-100);
+    }
+
+    /* Toggle Switch */
+    .toggle-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--ink-primary);
+      user-select: none;
+    }
+
+    .toggle-input {
+      appearance: none;
+      width: 32px;
+      height: 18px;
+      border-radius: 999px;
+      background: #D4D4D4;
+      position: relative;
+      cursor: pointer;
+      transition: background 0.15s;
+      flex-shrink: 0;
+    }
+
+    .toggle-input::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      transition: transform 0.15s;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+    }
+
+    .toggle-input:checked { background: var(--blue-600); }
+    .toggle-input:checked::after { transform: translateX(14px); }
+
+    /* Sub-tab Dropdown Popover (MS Office style) */
+    .dropdown-wrap {
+      position: relative;
+      display: inline-block;
+    }
+
+    .dropdown-menu {
+      display: none;
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      min-width: 220px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
+      padding: 6px;
+      z-index: 100;
+    }
+
+    .dropdown-wrap.open .dropdown-menu { display: block; }
+
+    .dropdown-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 7px 10px;
+      border: none;
+      background: transparent;
+      color: var(--ink-primary);
+      font-size: 12px;
+      text-align: left;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+    }
+
+    .dropdown-item:hover { background: var(--blue-50); color: var(--blue-600); }
+
+    /* ============================================================
+       VRAM ESTIMATOR (HIGH-LEGIBILITY FOR 24" 1080P)
+       ============================================================ */
+    .vram-meter-box {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+      min-width: 460px;
+      padding: 8px 14px;
+      background: var(--bg-page);
+      border: 1px solid var(--border-light);
+      border-radius: var(--radius-md);
+    }
+
+    .vram-top-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .vram-big-num {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      letter-spacing: -0.02em;
+    }
+
+    .vram-big-num span {
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--ink-muted);
+    }
+
+    .vram-route-badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--blue-50);
+      color: var(--blue-600);
+      border: 1px solid var(--blue-100);
+    }
+
+    .vram-bar-track {
+      height: 12px;
+      width: 100%;
+      background: #E5E5E5;
+      border-radius: 999px;
+      overflow: hidden;
+      display: flex;
+    }
+
+    .vram-seg-weights { background: #111111; height: 100%; }
+    .vram-seg-tensors { background: var(--blue-600); height: 100%; }
+    .vram-seg-safety  { background: var(--blue-400); opacity: 0.45; height: 100%; }
+
+    .vram-legend {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+    }
+
+    .legend-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      margin-right: 5px;
+    }
+
+    /* ============================================================
+       3. COMPACT EDITORIAL CANVAS STAGE (Allocated Less Vertical Space)
+       ============================================================ */
+    .stage-band {
+      flex: 1;
+      min-height: 180px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 14px 24px;
+      background: var(--bg-page);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .stage-frame {
+      width: 100%;
+      max-width: 980px;
+      height: 100%;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-light);
+      border-radius: var(--radius-lg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      padding: 18px 28px;
+      text-align: center;
+    }
+
+    .stage-corner-tl {
+      position: absolute;
+      top: 12px;
+      left: 16px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      letter-spacing: 0.04em;
+    }
+
+    .stage-corner-tr {
+      position: absolute;
+      top: 10px;
+      right: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .stage-kicker {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--ink-muted);
+      margin-bottom: 4px;
+    }
+
+    .stage-title {
+      font-family: var(--font-serif);
+      font-size: 32px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      letter-spacing: -0.01em;
+      line-height: 1.15;
+    }
+
+    .stage-sub {
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      margin-top: 4px;
+      margin-bottom: 12px;
+    }
+
+    .starter-chips {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .chip {
+      padding: 5px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+
+    .chip:hover {
+      border-color: var(--blue-600);
+      color: var(--blue-600);
+      background: var(--blue-50);
+    }
+
+    /* ============================================================
+       4. GENEROUS BOTTOM DECK (Lower-Left 2-Col Scrollable References + Prompt Composer)
+       ============================================================ */
+    .bottom-deck {
+      height: 332px;
+      flex-shrink: 0;
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border-strong);
+      display: grid;
+      grid-template-columns: 380px 1fr;
+      overflow: hidden;
+    }
+
+    /* Lower-Left: References (2 images side-by-side, 4 fit without scroll, 5th scrolls cleanly) */
+    .refs-pane {
+      border-right: 1px solid var(--border-light);
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      overflow: hidden;
+      background: #FAFAFA;
+    }
+
+    .refs-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-light);
+      background: var(--bg-surface);
+      flex-shrink: 0;
+    }
+
+    .refs-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .refs-count {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: var(--radius-sm);
+      background: var(--blue-50);
+      color: var(--blue-600);
+      font-weight: 600;
+    }
+
+    /* Grid: 2 columns side-by-side. Each card height 114px + 10px gap -> 2 rows (4 images) = 238px fits cleanly in ~268px viewport! 5th image scrolls! */
+    .refs-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px;
+    }
+
+    .refs-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+
+    .ref-card {
+      position: relative;
+      height: 118px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 0.12s;
+    }
+
+    .ref-card:hover {
+      border-color: var(--blue-600);
+    }
+
+    .ref-thumb {
+      flex: 1;
+      width: 100%;
+      overflow: hidden;
+      background: #EFEFEF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    .ref-thumb svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .ref-tag-badge {
+      position: absolute;
+      top: 5px;
+      left: 5px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid var(--border-strong);
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .ref-meta {
+      height: 28px;
+      padding: 0 6px;
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border-light);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .ref-dims {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ref-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .ref-btn {
+      height: 20px;
+      padding: 0 6px;
+      border: 1px solid var(--border-strong);
+      border-radius: 3px;
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 10.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+
+    .ref-btn-insert:hover {
+      background: var(--blue-600);
+      border-color: var(--blue-600);
+      color: #FFFFFF;
+    }
+
+    .ref-btn-delete {
+      color: var(--ink-secondary);
+    }
+
+    .ref-btn-delete:hover {
+      background: var(--ink-primary);
+      border-color: var(--ink-primary);
+      color: #FFFFFF;
+    }
+
+    /* Lower-Right: Prompt Composer & Action Footer */
+    .prompt-pane {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      padding: 14px 20px;
+      gap: 10px;
+      background: var(--bg-surface);
+    }
+
+    .prompt-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .prompt-label-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .prompt-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .prompt-counter {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    .prompt-textarea {
+      flex: 1;
+      width: 100%;
+      resize: none;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink-primary);
+      background: #FCFCFC;
+      outline: none;
+    }
+
+    .prompt-textarea:focus {
+      border-color: var(--blue-500);
+      background: var(--bg-surface);
+      box-shadow: 0 0 0 2px var(--blue-100);
+    }
+
+    .neg-prompt-row {
+      display: none;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .neg-prompt-row.visible { display: flex; }
+
+    .neg-input {
+      flex: 1;
+      height: 30px;
+      padding: 0 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      font-size: 12.5px;
+      outline: none;
+    }
+
+    .prompt-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 4px;
+    }
+
+    .prompt-tools {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .prompt-submit-group {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .payload-readout {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-secondary);
+      line-height: 1.35;
+    }
+
+    .generate-btn {
+      height: 38px;
+      padding: 0 22px;
+      border: none;
+      border-radius: var(--radius-md);
+      background: var(--blue-600);
+      color: #FFFFFF;
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: background 0.12s;
+    }
+
+    .generate-btn:hover { background: var(--blue-500); }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ========================================================
+         1. TOP TITLE BAR & MS OFFICE MAIN TABS
+         ======================================================== -->
+    <header class="top-chrome">
+      <div class="title-bar">
+        <div class="brand-group">
+          <a class="brand" href="#">
+            <span class="brand-mark">Q</span>
+            <span class="brand-name">Qwen / Image Studio</span>
+            <span class="brand-ver">2.1</span>
+          </a>
+
+          <!-- MS Office Main Ribbon Tabs -->
+          <nav class="office-tabs" role="tablist" aria-label="Studio Ribbon Tabs">
+            <button class="office-tab active" data-tab="generation" role="tab" aria-selected="true">
+              Image Generation
+            </button>
+            <button class="office-tab" data-tab="edit" role="tab" aria-selected="false">
+              Edit &amp; Mask
+            </button>
+            <button class="office-tab" data-tab="grid" role="tab" aria-selected="false">
+              Compare Grid
+            </button>
+            <button class="office-tab" data-tab="vram" role="tab" aria-selected="false">
+              Size &amp; VRAM <span class="tab-badge">22.4 / 48 GiB</span>
+            </button>
+            <button class="office-tab" data-tab="projects" role="tab" aria-selected="false">
+              Projects <span class="tab-badge">12</span>
+            </button>
+            <button class="office-tab" data-tab="technicals" role="tab" aria-selected="false">
+              Technicals
+            </button>
+          </nav>
+        </div>
+
+        <div class="status-group">
+          <div class="status-pill">
+            <span class="dot-live"></span>
+            <span>Independent workspace</span>
+          </div>
+          <button class="model-pill" title="Active RunPod Endpoint">
+            <span>Qwen-Image 2.1 Turbo</span>
+            <span style="color: var(--ink-muted);">·</span>
+            <span>kvvrwkisxhk8h7</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- ========================================================
+           2. MS OFFICE RIBBON DECK (SUB-TABS & DROPDOWNS)
+           ======================================================== -->
+      <div class="ribbon-deck">
+
+        <!-- TAB 1: IMAGE GENERATION -->
+        <div class="ribbon-panel active" id="panel-generation">
+          <!-- Group: Mode & Edit Sub-modes -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="seg-group">
+                  <button class="seg-btn active" data-mode="create">Create <span class="kbd">Alt+1</span></button>
+                  <button class="seg-btn" data-mode="edit">Edit</button>
+                </div>
+                <div class="dropdown-wrap">
+                  <button class="btn btn-sm dropdown-trigger">
+                    Edit mode: Whole image <span class="kbd">Alt+2</span> ▾
+                  </button>
+                  <div class="dropdown-menu">
+                    <button class="dropdown-item"><span>Whole image</span><span class="kbd">Alt+2</span></button>
+                    <button class="dropdown-item"><span>Paint an area (Inpaint)</span><span class="kbd">Alt+3</span></button>
+                    <button class="dropdown-item"><span>Extend edges (Outpaint)</span><span class="kbd">Alt+4</span></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Mode</div>
+          </div>
+
+          <!-- Group: Images & Requests -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <div class="seg-group">
+                    <button class="seg-btn active">1</button>
+                    <button class="seg-btn">4</button>
+                    <button class="seg-btn">10</button>
+                    <button class="seg-btn">20</button>
+                  </div>
+                  <select class="select" style="width: 112px;" title="Images per API request (max 4)">
+                    <option selected>Up to 4 / req</option>
+                    <option>Up to 3 / req</option>
+                    <option>Up to 2 / req</option>
+                    <option>1 · separate</option>
+                  </select>
+                </div>
+                <div class="ribbon-row">
+                  <label class="toggle-wrap" title="Send one image at a time">
+                    <input class="toggle-input" type="checkbox" />
+                    <span>Separate output jobs</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Batch &amp; Run</div>
+          </div>
+
+          <!-- Group: Canvas Size -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <select class="select" style="width: 176px;">
+                  <option selected>1024 × 1024 · 1K (1:1)</option>
+                  <option>512 × 512 · Draft</option>
+                  <option>1328 × 1328 · 2K Native</option>
+                  <option>1664 × 928 · 16:9 Wide</option>
+                  <option>928 × 1664 · 9:16 Portrait</option>
+                  <option>Custom dimensions</option>
+                </select>
+                <div class="ribbon-row">
+                  <span class="field-label">W</span>
+                  <input class="input-num" type="number" value="1024" />
+                  <span class="field-label">× H</span>
+                  <input class="input-num" type="number" value="1024" />
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Canvas Size</div>
+          </div>
+
+          <!-- Group: Sampling (Steps, Seed, CFG) -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <span class="field-label" style="width: 36px;">Steps</span>
+                  <input class="input-num" type="number" value="8" style="width: 48px;" title="Turbo uses its fixed 8-step schedule" />
+                  <button class="btn btn-sm" title="Base model fast preset">Fast · 25</button>
+                  <button class="btn btn-sm" title="Base model quality preset">Quality · 40</button>
+                </div>
+                <div class="ribbon-row">
+                  <span class="field-label" style="width: 36px;">CFG</span>
+                  <input type="range" min="1" max="4" step="0.1" value="1.0" style="width: 82px; accent-color: var(--blue-600);" />
+                  <span style="font-family: var(--font-mono); font-size: 11.5px; font-weight: 600;">1.0</span>
+                  <span class="field-label" style="margin-left: 6px;">Seed</span>
+                  <input class="input-num" type="number" value="-1" style="width: 58px;" />
+                  <button class="btn btn-sm" title="Random seed">⤨</button>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Sampling</div>
+          </div>
+
+          <!-- Group: Output Format & RGBA -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <select class="select" style="width: 84px;">
+                    <option selected>PNG</option>
+                    <option>WebP</option>
+                    <option>JPEG</option>
+                  </select>
+                  <span class="field-label">Quality</span>
+                  <input class="input-num" type="number" value="95" style="width: 52px;" />
+                </div>
+                <div class="ribbon-row" style="gap: 12px;">
+                  <label class="toggle-wrap">
+                    <input class="toggle-input" type="checkbox" />
+                    <span>Transparent (RGBA)</span>
+                  </label>
+                  <label class="toggle-wrap" title="Adds transparency framing around your prompt">
+                    <input class="toggle-input" type="checkbox" />
+                    <span>Wrap RGBA prompt</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Output &amp; Alpha</div>
+          </div>
+        </div>
+
+        <!-- TAB 2: EDIT & MASK (INPAINT + OUTPAINT) -->
+        <div class="ribbon-panel" id="panel-edit">
+          <!-- Group: Source & Paint Tools -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <button class="btn btn-sm">Load source</button>
+                  <div class="seg-group">
+                    <button class="seg-btn active">Brush</button>
+                    <button class="seg-btn">Erase</button>
+                    <button class="seg-btn">Rect</button>
+                    <button class="seg-btn">Ellipse</button>
+                    <button class="seg-btn">Pan</button>
+                  </div>
+                </div>
+                <div class="ribbon-row">
+                  <button class="btn btn-sm" title="Undo">↶ Undo</button>
+                  <button class="btn btn-sm" title="Redo">↷ Redo</button>
+                  <button class="btn btn-sm">Invert</button>
+                  <button class="btn btn-sm">Clear</button>
+                  <select class="select" style="width: 78px;" title="Canvas zoom">
+                    <option>50%</option>
+                    <option selected>Fit</option>
+                    <option>150%</option>
+                    <option>200%</option>
+                    <option>400%</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Paint &amp; Canvas Tools (Alt+3)</div>
+          </div>
+
+          <!-- Group: Mask Brush & Feather -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <span class="field-label">Size</span>
+                  <input class="input-num" type="number" value="60" style="width: 50px;" />
+                  <span class="field-label">Feather</span>
+                  <input class="input-num" type="number" value="12" style="width: 48px;" />
+                  <span class="field-label">Context</span>
+                  <input class="input-num" type="number" value="64" style="width: 50px;" />
+                </div>
+                <div class="ribbon-row" style="gap: 8px;">
+                  <label class="toggle-wrap">
+                    <input class="toggle-input" type="checkbox" checked />
+                    <span>Crop around mask</span>
+                  </label>
+                  <button class="btn btn-sm">Import mask</button>
+                  <button class="btn btn-sm">Export mask</button>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Mask Geometry</div>
+          </div>
+
+          <!-- Group: Extend Edges (Outpaint) -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <span class="field-label">T</span><input class="input-num" type="number" value="0" style="width: 44px;" />
+                  <span class="field-label">R</span><input class="input-num" type="number" value="128" style="width: 48px;" />
+                  <span class="field-label">B</span><input class="input-num" type="number" value="0" style="width: 44px;" />
+                  <span class="field-label">L</span><input class="input-num" type="number" value="128" style="width: 48px;" />
+                  <span class="field-label">Blend px</span><input class="input-num" type="number" value="0" style="width: 44px;" title="0 preserves the original, except painted edit regions" />
+                </div>
+                <div class="ribbon-row">
+                  <select class="select" style="width: 110px;">
+                    <option selected>Anchor: Centre</option>
+                    <option>Top / left</option>
+                    <option>Bottom / right</option>
+                  </select>
+                  <select class="select" style="width: 82px;">
+                    <option>Ratio 1:1</option>
+                    <option selected>16:9</option>
+                    <option>9:16</option>
+                    <option>3:2</option>
+                  </select>
+                  <button class="btn btn-sm">Apply target ratio</button>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Extend Edges / Outpaint (Alt+4)</div>
+          </div>
+        </div>
+
+        <!-- TAB 3: COMPARE GRID (XY PARAMETER SWEEP) -->
+        <div class="ribbon-panel" id="panel-grid">
+          <!-- Group: Columns Axis -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <span class="field-label" style="width: 62px;">Columns</span>
+                  <select class="select" style="width: 112px;">
+                    <option selected>Steps</option>
+                    <option>CFG</option>
+                    <option>Seed</option>
+                  </select>
+                  <span class="field-label" style="margin-left: 6px;">Values</span>
+                  <input class="select" type="text" value="8, 16, 25, 40" style="width: 160px; font-family: var(--font-mono);" placeholder="comma separated" />
+                </div>
+                <span class="field-label" style="color: var(--ink-muted);">Sweeps parameter horizontally across columns</span>
+              </div>
+            </div>
+            <div class="ribbon-group-label">X-Axis (Columns)</div>
+          </div>
+
+          <!-- Group: Rows Axis -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <span class="field-label" style="width: 46px;">Rows</span>
+                  <select class="select" style="width: 158px;">
+                    <option selected>None · one-axis strip</option>
+                    <option>CFG</option>
+                    <option>Steps</option>
+                    <option>Seed</option>
+                  </select>
+                  <span class="field-label" style="margin-left: 6px;">Values</span>
+                  <input class="select" type="text" value="1.0, 2.0, 3.0" style="width: 140px; font-family: var(--font-mono);" placeholder="comma separated" />
+                </div>
+                <span class="field-label" style="color: var(--ink-muted);">Optional Y-axis for 2D comparison matrix</span>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Y-Axis (Rows)</div>
+          </div>
+
+          <!-- Group: Compare Prompts -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <button class="btn">Compare prompts</button>
+                  <button class="btn">Edit guide instruction</button>
+                </div>
+                <span class="field-label" style="color: var(--ink-muted);">Side-by-side matrix &amp; prompt diff preview</span>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Comparison Tools</div>
+          </div>
+        </div>
+
+        <!-- TAB 4: SIZE & VRAM ESTIMATOR (HIGH-READABILITY 24" 1080P) -->
+        <div class="ribbon-panel" id="panel-vram">
+          <!-- Group: GPU Profile -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <span class="field-label">GPU Preset</span>
+                  <select class="select" style="width: 162px;">
+                    <option selected>48 GiB · AMPERE_48</option>
+                    <option>24 GiB · L4 / 4090</option>
+                    <option>80 GiB · A100 / H100</option>
+                    <option>Custom VRAM</option>
+                  </select>
+                </div>
+                <div class="ribbon-row">
+                  <span class="field-label">VRAM (GiB)</span>
+                  <input class="input-num" type="number" value="48" style="width: 54px;" />
+                  <span class="field-label" style="margin-left: 6px;">Safety</span>
+                  <input class="input-num" type="number" value="3" style="width: 48px;" />
+                  <span class="field-label">GiB</span>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">GPU Budget</div>
+          </div>
+
+          <!-- Group: Offload & KV Cache -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <span class="field-label">CPU Offload</span>
+                  <select class="select" style="width: 168px;">
+                    <option selected>Model offload</option>
+                    <option>Sequential offload (conservative)</option>
+                    <option>None (keep on GPU)</option>
+                  </select>
+                </div>
+                <div class="ribbon-row">
+                  <label class="toggle-wrap" title="Faster inference, more VRAM">
+                    <input class="toggle-input" type="checkbox" checked />
+                    <span>Reference KV cache <span style="color: var(--ink-muted); font-size: 11px;">(faster, +VRAM)</span></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Memory Strategy</div>
+          </div>
+
+          <!-- Group: Large Readable VRAM Estimate Meter -->
+          <div class="ribbon-group" style="flex: 1;">
+            <div class="ribbon-controls">
+              <div class="vram-meter-box" style="width: 100%;">
+                <div class="vram-top-row">
+                  <div class="vram-big-num">22.40 GiB <span>/ 48.00 GiB buffered peak (46.7%)</span></div>
+                  <div class="vram-route-badge">Parallel · 1× physical batch · Fits (+25.60 GiB)</div>
+                </div>
+                <div class="vram-bar-track">
+                  <div class="vram-seg-weights" style="width: 29.5%;" title="Weights: 14.20 GiB"></div>
+                  <div class="vram-seg-tensors" style="width: 10.8%;" title="Worker tensors: 5.20 GiB"></div>
+                  <div class="vram-seg-safety" style="width: 6.3%;" title="Extra safety buffer: 3.00 GiB"></div>
+                </div>
+                <div class="vram-legend">
+                  <span><i class="legend-dot" style="background:#111;"></i>Weights: 14.20 GiB</span>
+                  <span><i class="legend-dot" style="background:var(--blue-600);"></i>Worker tensors: 5.20 GiB</span>
+                  <span><i class="legend-dot" style="background:var(--blue-400);opacity:0.5;"></i>Safety: +3.00 GiB</span>
+                  <span>Payload: 1.48 / 10 MB</span>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Predicted VRAM &amp; Payload Breakdown</div>
+          </div>
+        </div>
+
+        <!-- TAB 5: PROJECTS & PROMPT LIBRARY -->
+        <div class="ribbon-panel" id="panel-projects">
+          <!-- Group: Saved Projects & History -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <div class="dropdown-wrap">
+                    <button class="btn dropdown-trigger">Saved projects / series (4) ▾</button>
+                    <div class="dropdown-menu">
+                      <button class="dropdown-item"><span>Editorial Still Life v2</span><span class="kbd">2m ago</span></button>
+                      <button class="dropdown-item"><span>Ceramic Packshot RGBA</span><span class="kbd">1h ago</span></button>
+                      <button class="dropdown-item"><span>Architectural Study</span><span class="kbd">Yesterday</span></button>
+                      <button class="dropdown-item"><span>Portrait Lighting Test</span><span class="kbd">Dec 26</span></button>
+                    </div>
+                  </div>
+                  <button class="btn">▤ Save project locally</button>
+                  <button class="btn">Image history ▾</button>
+                </div>
+                <div class="ribbon-row">
+                  <button class="btn btn-sm">↶ Job history (12)</button>
+                  <button class="btn btn-sm">All jobs ↗</button>
+                  <label class="toggle-wrap" style="margin-left: 4px;">
+                    <input class="toggle-input" type="checkbox" />
+                    <span>Enable browser storage</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Workspace Persistence</div>
+          </div>
+
+          <!-- Group: JSON Import / Export -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <button class="btn">Import JSON</button>
+                  <button class="btn">Export JSON</button>
+                  <button class="btn">Shortcuts</button>
+                </div>
+                <span class="field-label" style="color: var(--ink-muted);">Includes JSON, prompts &amp; base64 images (max 10 MB)</span>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Portability</div>
+          </div>
+
+          <!-- Group: Ready-to-Use Prompts -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <div class="dropdown-wrap">
+                    <button class="btn dropdown-trigger">✧ Ready-to-use prompts ▾</button>
+                    <div class="dropdown-menu" style="min-width: 260px;">
+                      <button class="dropdown-item"><span>Isolated Product Packshot (RGBA)</span><span class="kbd">RGBA</span></button>
+                      <button class="dropdown-item"><span>3D Sticker Asset (RGBA)</span><span class="kbd">RGBA</span></button>
+                      <button class="dropdown-item"><span>Game &amp; UI Asset (RGBA)</span><span class="kbd">RGBA</span></button>
+                      <button class="dropdown-item"><span>Minimalist Still Life</span><span class="kbd">Photo</span></button>
+                      <button class="dropdown-item"><span>Small Worlds Diorama</span><span class="kbd">Macro</span></button>
+                    </div>
+                  </div>
+                  <button class="btn">Browse images</button>
+                </div>
+                <span class="field-label" style="color: var(--ink-muted);">Session only · reload ends local pending runs</span>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Prompt Library</div>
+          </div>
+        </div>
+
+        <!-- TAB 6: TECHNICALS & ENDPOINT -->
+        <div class="ribbon-panel" id="panel-technicals">
+          <!-- Group: Model & Endpoint -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <div class="seg-group">
+                    <button class="seg-btn active">Turbo (kvvrwkisxhk8h7)</button>
+                    <button class="seg-btn">Base (as53m6a03455tj)</button>
+                  </div>
+                  <button class="btn btn-sm">Check endpoint health</button>
+                </div>
+                <div class="ribbon-row">
+                  <input class="select" type="password" value="rpa_••••••••••••" style="width: 132px; font-family: var(--font-mono);" title="RunPod API key" />
+                  <button class="btn btn-sm">Connect RunPod ↗</button>
+                  <button class="btn btn-sm">Use endpoint default</button>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">RunPod Connection</div>
+          </div>
+
+          <!-- Group: Delivery & Reference Processing -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <span class="field-label" style="width: 102px;">Reference proc.</span>
+                  <select class="select" style="width: 142px;">
+                    <option selected>1024 · default</option>
+                    <option>512 · lower memory</option>
+                  </select>
+                </div>
+                <div class="ribbon-row">
+                  <span class="field-label" style="width: 102px;">Delivery policy</span>
+                  <select class="select" style="width: 142px;">
+                    <option selected>fit · auto-fit ≤ 8 MB</option>
+                    <option>original · full-size</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Pipeline Policy</div>
+          </div>
+
+          <!-- Group: Job Recovery & Diagnostics -->
+          <div class="ribbon-group">
+            <div class="ribbon-controls">
+              <div class="ribbon-col">
+                <div class="ribbon-row">
+                  <input class="select" type="text" placeholder="Resume RunPod job ID..." style="width: 158px; font-family: var(--font-mono);" />
+                  <button class="btn btn-sm">Check job</button>
+                  <button class="btn btn-sm">Retry failed</button>
+                  <button class="btn btn-sm">Continue missing</button>
+                </div>
+                <div class="ribbon-row">
+                  <button class="btn btn-sm">{ } Preview API JSON</button>
+                  <button class="btn btn-sm">Use model defaults</button>
+                  <button class="btn btn-sm">Reset all</button>
+                </div>
+              </div>
+            </div>
+            <div class="ribbon-group-label">Recovery &amp; Diagnostics</div>
+          </div>
+        </div>
+
+      </div>
+    </header>
+
+    <!-- ========================================================
+         3. COMPACT EDITORIAL CANVAS STAGE
+         ======================================================== -->
+    <main class="stage-band">
+      <div class="stage-frame">
+        <div class="stage-corner-tl">STAGE · 1024 × 1024 · 1K · PNG · 8 STEPS</div>
+        <div class="stage-corner-tr">
+          <div class="seg-group">
+            <button class="seg-btn active" style="height: 24px; font-size: 11px;">Current generation</button>
+            <button class="seg-btn" style="height: 24px; font-size: 11px;">Results</button>
+          </div>
+          <button class="btn btn-sm">{ } API</button>
+        </div>
+
+        <div class="stage-kicker">A LITTLE IMAGINATION, A NEW IMAGE</div>
+        <h1 class="stage-title">What will you create?</h1>
+        <p class="stage-sub">Make room for an idea — start with a prompt, reference one of your 5 loaded images below, or choose a direction.</p>
+
+        <div class="starter-chips">
+          <button class="chip">Still life ↗</button>
+          <button class="chip">Small worlds ↗</button>
+          <button class="chip">Portrait ↗</button>
+          <button class="chip">Isolated Product (RGBA) ↗</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- ========================================================
+         4. BOTTOM DECK: LOWER-LEFT 2-COL SCROLLABLE REFERENCES + PROMPT COMPOSER
+         ======================================================== -->
+    <section class="bottom-deck">
+      <!-- Lower-Left: References (2 images side-by-side, 4 fit without scroll, 5th scrolls cleanly) -->
+      <aside class="refs-pane">
+        <div class="refs-header">
+          <div class="refs-title">
+            <span>References</span>
+            <span class="refs-count">5 / 10</span>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button class="btn btn-sm" title="Auto-fit references to 10 MB">Auto-fit 10 MB</button>
+            <button class="btn btn-sm">+ Add</button>
+          </div>
+        </div>
+
+        <div class="refs-scroll">
+          <div class="refs-grid">
+            <!-- Placeholder Image 1 -->
+            <div class="ref-card">
+              <div class="ref-thumb">
+                <span class="ref-tag-badge">[img1]</span>
+                <svg viewBox="0 0 160 90" xmlns="http://www.w3.org/2000/svg">
+                  <rect width="160" height="90" fill="#F2F2F2"/>
+                  <circle cx="58" cy="48" r="24" fill="#111111"/>
+                  <rect x="76" y="24" width="44" height="44" fill="none" stroke="#1D4ED8" stroke-width="2"/>
+                  <line x1="20" y1="74" x2="140" y2="74" stroke="#CCCCCC" stroke-width="1"/>
+                </svg>
+              </div>
+              <div class="ref-meta">
+                <span class="ref-dims">312 KB</span>
+                <div class="ref-actions">
+                  <button class="ref-btn ref-btn-insert" data-tag="[img1]">Insert</button>
+                  <button class="ref-btn ref-btn-delete">Delete</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Placeholder Image 2 -->
+            <div class="ref-card">
+              <div class="ref-thumb">
+                <span class="ref-tag-badge">[img2]</span>
+                <svg viewBox="0 0 160 90" xmlns="http://www.w3.org/2000/svg">
+                  <rect width="160" height="90" fill="#EAEAEA"/>
+                  <polygon points="80,14 130,76 30,76" fill="#222222"/>
+                  <circle cx="116" cy="26" r="10" fill="#2563EB"/>
+                </svg>
+              </div>
+              <div class="ref-meta">
+                <span class="ref-dims">284 KB</span>
+                <div class="ref-actions">
+                  <button class="ref-btn ref-btn-insert" data-tag="[img2]">Insert</button>
+                  <button class="ref-btn ref-btn-delete">Delete</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Placeholder Image 3 -->
+            <div class="ref-card">
+              <div class="ref-thumb">
+                <span class="ref-tag-badge">[img3]</span>
+                <svg viewBox="0 0 160 90" xmlns="http://www.w3.org/2000/svg">
+                  <rect width="160" height="90" fill="#F7F7F7"/>
+                  <rect x="24" y="18" width="112" height="54" fill="none" stroke="#111111" stroke-width="1.5"/>
+                  <line x1="24" y1="18" x2="136" y2="72" stroke="#CCCCCC" stroke-width="1"/>
+                  <line x1="136" y1="18" x2="24" y2="72" stroke="#CCCCCC" stroke-width="1"/>
+                  <circle cx="80" cy="45" r="14" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="2"/>
+                </svg>
+              </div>
+              <div class="ref-meta">
+                <span class="ref-dims">340 KB</span>
+                <div class="ref-actions">
+                  <button class="ref-btn ref-btn-insert" data-tag="[img3]">Insert</button>
+                  <button class="ref-btn ref-btn-delete">Delete</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Placeholder Image 4 -->
+            <div class="ref-card">
+              <div class="ref-thumb">
+                <span class="ref-tag-badge">[img4]</span>
+                <svg viewBox="0 0 160 90" xmlns="http://www.w3.org/2000/svg">
+                  <rect width="160" height="90" fill="#181818"/>
+                  <rect x="36" y="20" width="38" height="50" fill="#FFFFFF"/>
+                  <rect x="86" y="20" width="38" height="50" fill="#2563EB"/>
+                </svg>
+              </div>
+              <div class="ref-meta">
+                <span class="ref-dims">265 KB</span>
+                <div class="ref-actions">
+                  <button class="ref-btn ref-btn-insert" data-tag="[img4]">Insert</button>
+                  <button class="ref-btn ref-btn-delete">Delete</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Placeholder Image 5 (Scrolls cleanly below the 2x2 grid!) -->
+            <div class="ref-card">
+              <div class="ref-thumb">
+                <span class="ref-tag-badge">[img5]</span>
+                <svg viewBox="0 0 160 90" xmlns="http://www.w3.org/2000/svg">
+                  <rect width="160" height="90" fill="#EFEFEF"/>
+                  <path d="M 16 70 Q 50 18, 84 48 T 144 26" fill="none" stroke="#111111" stroke-width="2.5"/>
+                  <circle cx="84" cy="48" r="5" fill="#1D4ED8"/>
+                  <circle cx="144" cy="26" r="5" fill="#1D4ED8"/>
+                </svg>
+              </div>
+              <div class="ref-meta">
+                <span class="ref-dims">279 KB</span>
+                <div class="ref-actions">
+                  <button class="ref-btn ref-btn-insert" data-tag="[img5]">Insert</button>
+                  <button class="ref-btn ref-btn-delete">Delete</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Lower-Right: Prompt Composer -->
+      <div class="prompt-pane">
+        <div class="prompt-header">
+          <div class="prompt-label-group">
+            <span class="prompt-label">Your prompt</span>
+            <span class="prompt-counter" id="charCount">0 / 20,000</span>
+          </div>
+          <span style="font-size: 11.5px; color: var(--ink-muted);">
+            Insert an image tag (<code style="font-family:var(--font-mono);">[img1]</code>–<code style="font-family:var(--font-mono);">[img5]</code>) to reference it. Order is preserved in the API request.
+          </span>
+        </div>
+
+        <textarea class="prompt-textarea" id="promptInput" placeholder="Describe an image. A place, a feeling, a detail worth imagining..."></textarea>
+
+        <div class="neg-prompt-row" id="negRow">
+          <span class="field-label" style="font-weight: 600;">Negative:</span>
+          <input class="neg-input" type="text" placeholder="Elements to avoid (requires CFG > 1; adds a second transformer pass)..." />
+        </div>
+
+        <div class="prompt-footer">
+          <div class="prompt-tools">
+            <button class="btn btn-sm" id="negToggle">+ Negative prompt · enable with CFG 2</button>
+            <button class="btn btn-sm">+ Image tag</button>
+            <button class="btn btn-sm">✧ Prompts</button>
+          </div>
+
+          <div class="prompt-submit-group">
+            <div class="payload-readout">
+              <div>1 image · 1 request</div>
+              <div>1.48 / 10 MB · PNG 1K</div>
+            </div>
+            <button class="generate-btn">Generate image ↗</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Minimal UI-only JS for MS Office Tabs, Dropdowns, Negative Prompt toggle, and Character Counter -->
+  <script>
+    // MS Office Main Tabs
+    document.querySelectorAll('.office-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.office-tab').forEach(t => {
+          t.classList.remove('active');
+          t.setAttribute('aria-selected', 'false');
+        });
+        document.querySelectorAll('.ribbon-panel').forEach(p => p.classList.remove('active'));
+        tab.classList.add('active');
+        tab.setAttribute('aria-selected', 'true');
+        document.getElementById('panel-' + tab.dataset.tab).classList.add('active');
+      });
+    });
+
+    // Sub-tab Dropdowns
+    document.querySelectorAll('.dropdown-trigger').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const wrap = btn.closest('.dropdown-wrap');
+        const wasOpen = wrap.classList.contains('open');
+        document.querySelectorAll('.dropdown-wrap').forEach(w => w.classList.remove('open'));
+        if (!wasOpen) wrap.classList.add('open');
+      });
+    });
+
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.dropdown-wrap').forEach(w => w.classList.remove('open'));
+    });
+
+    // Segmented button visual active state
+    document.querySelectorAll('.seg-group').forEach(group => {
+      group.querySelectorAll('.seg-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          group.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+        });
+      });
+    });
+
+    // Negative prompt reveal
+    document.getElementById('negToggle').addEventListener('click', () => {
+      document.getElementById('negRow').classList.toggle('visible');
+    });
+
+    // Prompt character counter
+    const promptInput = document.getElementById('promptInput');
+    const charCount = document.getElementById('charCount');
+    promptInput.addEventListener('input', () => {
+      charCount.textContent = `${promptInput.value.length.toLocaleString()} / 20,000`;
+    });
+  </script>
+</body>
+</html>
