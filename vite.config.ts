@@ -7,13 +7,13 @@ export default defineConfig(({ mode }) => {
   const env = mode === "test" ? {} : { ...loadEnv(mode, process.cwd(), ""), ...process.env };
   const defaults = new Map<string, string>();
   const models: Record<string, { endpointId: string; serverAuth: boolean }> = {};
-  for (const [model, prefix] of [["base", "RUNPOD"], ["turbo", "RUNPOD_TURBO"]]) {
+  for (const [model, prefix] of [["base", "RUNPOD"], ["turbo", "RUNPOD_TURBO"], ["heretic", "RUNPOD_HERETIC"]]) {
     const url = /^https:\/\/api\.runpod\.ai\/v2\/([A-Za-z0-9_-]+)(?:\/(?:run|runsync|health))?\/?$/.exec(env[`${prefix}_ENDPOINT_URL`] || "");
     const id = env[`${prefix}_ENDPOINT_ID`] || url?.[1] || "";
     const key = env[`${prefix}_API_KEY`] || "";
     if (/^[A-Za-z0-9_-]+$/.test(id) && key && !/[\r\n]/.test(key)) {
       if (url && url[1] !== id) throw new Error(`${prefix} endpoint ID and URL disagree.`);
-      if (defaults.has(id)) throw new Error("Base and Turbo defaults must use separate endpoint IDs.");
+      if (defaults.has(id)) throw new Error("Base, Turbo, and Heretic defaults must use separate endpoint IDs.");
       defaults.set(id, key);
       models[model] = { endpointId: id, serverAuth: true };
     }

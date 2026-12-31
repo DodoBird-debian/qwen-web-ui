@@ -2,7 +2,7 @@ import { $, toast } from "../lib/dom";
 import { json } from "../api/json";
 import { RunpodClient } from "../api/runpod";
 import { persistenceEnabled } from "../storage/db";
-import { endpointId, MODEL_LABELS, type EndpointConnections, type ModelVariant, type EndpointCredentials } from "../api/endpoints";
+import { endpointId, isTurboModel, MODEL_LABELS, MODEL_VARIANTS, type EndpointConnections, type ModelVariant, type EndpointCredentials } from "../api/endpoints";
 
 export interface ConnectionContext {
   connections: EndpointConnections;
@@ -30,7 +30,7 @@ export function bindConnection(context: ConnectionContext) {
     $("#connection-dialog .notice").textContent = serverDefault
       ? "Leave the key empty to use this endpoint's server default. An entered key stays in this tab's memory."
       : "The key stays in this tab's memory. Re-enter it after reload. Nginx forwards requests to RunPod.";
-    $("#endpoint-model-note").textContent = selected === "turbo"
+    $("#endpoint-model-note").textContent = isTurboModel(selected)
       ? "Turbo uses a fixed 8-step schedule. Steps lock to 8 when connected."
       : "Base model: denoising steps remain editable.";
   };
@@ -42,9 +42,13 @@ export function bindConnection(context: ConnectionContext) {
     syncKeyRequirement();
   };
   const refresh = (target?: string, targetModel?: ModelVariant) => {
-    draft = { base: { ...connections.saved.base }, turbo: { ...connections.saved.turbo } };
+    draft = {
+      base: { ...connections.saved.base },
+      turbo: { ...connections.saved.turbo },
+      heretic: { ...connections.saved.heretic },
+    };
     selected = targetModel
-      ?? (target ? (["base", "turbo"] as const).find(m => draft[m].endpoint === target) ?? connections.model : connections.model);
+      ?? (target ? MODEL_VARIANTS.find(m => draft[m].endpoint === target) ?? connections.model : connections.model);
     if (target) draft[selected] = { endpoint: target, key: draft[selected].endpoint === target ? draft[selected].key : "" };
     showDraft();
   };

@@ -26,7 +26,7 @@ import { bindHistory } from "./components/history";
 import { hasReceivedOutput } from "./storage/job-summary";
 import { ImageHistory } from "./components/image-history";
 import { bindConnection } from "./components/connection";
-import { EndpointConnections, MODEL_LABELS, type ModelVariant } from "./api/endpoints";
+import { EndpointConnections, isTurboModel, MODEL_LABELS, type ModelVariant } from "./api/endpoints";
 import { runtimeProfile, selectProfile, profileDescription, type RuntimeProfile } from "./estimates/runtime-profile";
 import { bindGPUConfig, syncGPUInputs } from "./components/gpu-config";
 import type { ReusedInpaint } from "./components/projects";
@@ -804,8 +804,8 @@ const refreshConnection = bindConnection({
     connections.connect(model, id, key);
     endpoint = connections.current.endpoint;
     profile = endpointProfile();
-    settings.setTurbo(model === "turbo");
-    runControls.setTurbo(model === "turbo");
+    settings.setTurbo(isTurboModel(model));
+    runControls.setTurbo(isTurboModel(model));
   },
   change: () => {
     syncTechnicalsBar();
@@ -1063,6 +1063,8 @@ async function initialize() {
     if (configuredProfile) modelProfiles.base = configuredProfile;
     const turboProfile = runtimeProfile(config.models?.turbo);
     if (turboProfile) modelProfiles.turbo = turboProfile;
+    const hereticProfile = runtimeProfile(config.models?.heretic);
+    if (hereticProfile) modelProfiles.heretic = hereticProfile;
     if (
       Number.isInteger(config.historyLimit) &&
       config.historyLimit >= 1 &&
@@ -1084,8 +1086,8 @@ async function initialize() {
   }
   endpoint = connections.current.endpoint;
   profile = endpointProfile();
-  settings.setTurbo(connections.model === "turbo");
-  runControls.setTurbo(connections.model === "turbo");
+  settings.setTurbo(isTurboModel(connections.model));
+  runControls.setTurbo(isTurboModel(connections.model));
   if (hasConnection()) {
     $("#connection-label").textContent = endpoint;
     $("#connection-label").title = MODEL_LABELS[connections.model];

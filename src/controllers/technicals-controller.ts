@@ -1,5 +1,6 @@
 import { DEFAULTS } from "../api/contract";
 import {
+  isTurboModel,
   MODEL_LABELS,
   type EndpointConnections,
   type ModelVariant,
@@ -36,10 +37,15 @@ export function bindTechnicalsController(ctx: TechnicalsControllerContext) {
     const { connections } = ctx;
     const turboId =
       connections.saved.turbo.endpoint || connections.presets.turbo.endpointId;
+    const hereticId =
+      connections.saved.heretic.endpoint || connections.presets.heretic.endpointId;
     const baseId =
       connections.saved.base.endpoint || connections.presets.base.endpointId;
     const turboBtn = document.querySelector<HTMLButtonElement>(
       '[data-model-switch="turbo"]',
+    );
+    const hereticBtn = document.querySelector<HTMLButtonElement>(
+      '[data-model-switch="heretic"]',
     );
     const baseBtn = document.querySelector<HTMLButtonElement>(
       '[data-model-switch="base"]',
@@ -50,6 +56,14 @@ export function bindTechnicalsController(ctx: TechnicalsControllerContext) {
       turboBtn.setAttribute(
         "aria-pressed",
         String(connections.model === "turbo"),
+      );
+    }
+    if (hereticBtn) {
+      hereticBtn.textContent = hereticId ? `Heretic (${hereticId})` : "Heretic";
+      hereticBtn.classList.toggle("active", connections.model === "heretic");
+      hereticBtn.setAttribute(
+        "aria-pressed",
+        String(connections.model === "heretic"),
       );
     }
     if (baseBtn) {
@@ -100,8 +114,8 @@ export function bindTechnicalsController(ctx: TechnicalsControllerContext) {
       ctx.connections.connect(model, targetEndpoint, key);
       ctx.setEndpoint(ctx.connections.current.endpoint);
       ctx.setProfile(ctx.endpointProfile());
-      ctx.settings.setTurbo(model === "turbo");
-      ctx.runControls.setTurbo(model === "turbo");
+      ctx.settings.setTurbo(isTurboModel(model));
+      ctx.runControls.setTurbo(isTurboModel(model));
       $<HTMLInputElement>("#tech-api-key").value = "";
       try {
         if (persistenceEnabled()) ctx.connections.persist();

@@ -545,6 +545,7 @@ export function layout(): string {
                 <div class="ribbon-row">
                   <div class="seg-group" id="tech-model-switch" role="group" aria-label="Model variant">
                     <button type="button" class="seg-btn" data-model-switch="turbo">Turbo</button>
+                    <button type="button" class="seg-btn" data-model-switch="heretic">Heretic</button>
                     <button type="button" class="seg-btn active" data-model-switch="base">Base</button>
                   </div>
                   <button type="button" id="tech-health-btn" class="btn btn-sm">Check endpoint health</button>
@@ -786,6 +787,7 @@ export function layout(): string {
         <select id="endpoint-model">
           <option value="base">Qwen-Image 2.1 · Base</option>
           <option value="turbo">Qwen-Image 2.1 Turbo · 8 steps</option>
+          <option value="heretic">Qwen-Image 2.1 Turbo Heretic · 8 steps</option>
         </select>
         <small id="endpoint-model-note"></small>
       </label>

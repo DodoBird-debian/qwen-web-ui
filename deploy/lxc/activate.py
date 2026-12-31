@@ -18,7 +18,7 @@ from urllib.request import urlopen
 from urllib.error import HTTPError
 import uuid
 
-from deploy import normalize_runpod, normalize_turbo
+from deploy import normalize_heretic, normalize_runpod, normalize_turbo
 
 PUBLIC_FIELDS = {'gpuGiB', 'offload', 'workerOffload', 'safetyGiB', 'historyLimit',
                  'profileSource', 'profileCheckedAt', 'gpuPool', 'profileRevision'}
@@ -182,7 +182,7 @@ def activate(source, settings, base=Path('/'), run=subprocess.run, check_health=
 
 
 def _activate(source, settings, base, run, check_health, release):
-    runpod = {**normalize_runpod(settings), **normalize_turbo(settings)}
+    runpod = {**normalize_runpod(settings), **normalize_turbo(settings), **normalize_heretic(settings)}
     endpoint, key = runpod['RUNPOD_ENDPOINT_ID'], runpod['RUNPOD_API_KEY']
     dist = source / 'dist'
     if not (dist / 'index.html').is_file():
@@ -224,22 +224,32 @@ def _activate(source, settings, base, run, check_health, release):
     if public.get('workerOffload') in {'none', 'text_encoder', 'model', 'sequential'}:
         public['offload'] = public['workerOffload']
     public.update({'endpointId': endpoint, 'serverAuth': True})
-    if runpod.get('RUNPOD_TURBO_API_KEY'):
+    optional_models = [
+        ('turbo', 'RUNPOD_TURBO_API_KEY', 'RUNPOD_TURBO_ENDPOINT_ID'),
+        ('heretic', 'RUNPOD_HERETIC_API_KEY', 'RUNPOD_HERETIC_ENDPOINT_ID'),
+    ]
+    if any(runpod.get(key_name) for _, key_name, _ in optional_models):
         models = defaults.get('models', {})
-        turbo = models.get('turbo', {})
-        # Capacity provenance for one endpoint cannot describe another one.
-        turbo_defaults = {name: value for name, value in turbo.items() if name in PUBLIC_FIELDS}
-        if turbo.get('endpointId') and turbo['endpointId'] != runpod['RUNPOD_TURBO_ENDPOINT_ID']:
-            built_turbo = built_defaults.get('models', {}).get('turbo', {})
-            turbo_defaults = (
-                {name: value for name, value in built_turbo.items() if name in PUBLIC_FIELDS}
-                if built_turbo.get('endpointId') == runpod['RUNPOD_TURBO_ENDPOINT_ID']
-                else {}
-            )
-        public['models'] = {
-            'base': {**public},
-            'turbo': {**turbo_defaults, 'endpointId': runpod['RUNPOD_TURBO_ENDPOINT_ID'], 'serverAuth': True},
-        }
+        published_models = {'base': {**public}}
+        for model_name, key_name, id_name in optional_models:
+            if not runpod.get(key_name):
+                continue
+            existing = models.get(model_name, {})
+            # Capacity provenance for one endpoint cannot describe another one.
+            model_defaults = {name: value for name, value in existing.items() if name in PUBLIC_FIELDS}
+            if existing.get('endpointId') and existing['endpointId'] != runpod[id_name]:
+                built_model = built_defaults.get('models', {}).get(model_name, {})
+                model_defaults = (
+                    {name: value for name, value in built_model.items() if name in PUBLIC_FIELDS}
+                    if built_model.get('endpointId') == runpod[id_name]
+                    else {}
+                )
+            elif not model_defaults:
+                built_model = built_defaults.get('models', {}).get(model_name, {})
+                if built_model.get('endpointId') == runpod[id_name]:
+                    model_defaults = {name: value for name, value in built_model.items() if name in PUBLIC_FIELDS}
+            published_models[model_name] = {**model_defaults, 'endpointId': runpod[id_name], 'serverAuth': True}
+        public['models'] = published_models
     atomic_write(release / 'config.json', (json.dumps(public, indent=2) + '\n').encode(), 0o644)
     http = (source / 'nginx/http.conf.template').read_text()
     marker = '# __RUNPOD_AUTH_DEFAULT__'
@@ -247,10 +257,13 @@ def _activate(source, settings, base, run, check_health, release):
         raise ValueError('Nginx auth template is missing its deployment marker.')
     # An empty browser key can use the server key only for this exact endpoint.
     credentials = [(endpoint, key)]
-    if runpod.get('RUNPOD_TURBO_API_KEY'):
-        if runpod['RUNPOD_TURBO_ENDPOINT_ID'] == endpoint:
-            raise ValueError('Base and Turbo defaults must use separate endpoint IDs.')
-        credentials.append((runpod['RUNPOD_TURBO_ENDPOINT_ID'], runpod['RUNPOD_TURBO_API_KEY']))
+    seen_endpoints = {endpoint}
+    for _, key_name, id_name in optional_models:
+        if runpod.get(key_name):
+            if runpod[id_name] in seen_endpoints:
+                raise ValueError('Model defaults must use separate endpoint IDs.')
+            seen_endpoints.add(runpod[id_name])
+            credentials.append((runpod[id_name], runpod[key_name]))
     rules = '\n    '.join(f'"~^:/api/runpod/{id}/(?:run|health|status/[A-Za-z0-9_-]+|cancel/[A-Za-z0-9_-]+)$" "{secret}";'
                           for id, secret in credentials)
     http = http.replace('__RESOLVERS__', resolvers).replace(marker, rules)
